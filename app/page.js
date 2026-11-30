@@ -888,6 +888,39 @@ export default function KhushaliCallerCRM() {
     setQuoteModalOpen(true);
   };
 
+  const handleDeleteQuotation = async (q) => {
+    if (!window.confirm(`Kya aap quotation ${q.quoteNo} (${q.customerName}) ko delete karna chahte hain?`)) {
+      return;
+    }
+    setSavedQuotations((prev) => {
+      const next = prev.filter((item) => !(item.quoteNo === q.quoteNo && item.createdAt === q.createdAt));
+      try { localStorage.setItem("khushali_saved_quotations", JSON.stringify(next)); } catch (e) {}
+      return next;
+    });
+    try {
+      const urls = q.callerId && CALLER_PROFILES[q.callerId]?.sheetApiUrl
+        ? [CALLER_PROFILES[q.callerId].sheetApiUrl]
+        : [CALLER_PROFILES.piyush.sheetApiUrl, CALLER_PROFILES.garv.sheetApiUrl].filter(Boolean);
+
+      await Promise.all(
+        urls.map((url) =>
+          fetch(url, {
+            method: "POST",
+            mode: "no-cors",
+            headers: { "Content-Type": "text/plain;charset=utf-8" },
+            body: JSON.stringify({
+              action: "delete_quotation",
+              quoteNo: q.quoteNo,
+              createdAt: q.createdAt
+            })
+          })
+        )
+      );
+    } catch (err) {
+      console.warn("Delete quotation error:", err);
+    }
+  };
+
   const addQuoteRow = (type = "CHEMICAL") => {
     if (type === "BOTTLE") {
       const b = BOTTLE_CATALOG[0];
@@ -2694,13 +2727,21 @@ ${numberToIndianWords(quoteSummary.totalAmount)}`,
                           <td className="p-3 text-right font-black text-emerald-400 font-mono whitespace-nowrap">
                             ₹{Number(q.totalAmount || 0).toLocaleString("en-IN")}
                           </td>
-                          <td className="p-3 text-right whitespace-nowrap">
+                          <td className="p-3 text-right whitespace-nowrap space-x-1.5">
                             <button
                               type="button"
                               onClick={() => handleLoadSavedQuote(q)}
                               className="px-2.5 py-1 rounded-lg bg-indigo-500/20 hover:bg-indigo-500 text-indigo-300 hover:text-white border border-indigo-500/30 text-[11px] font-bold transition"
                             >
                               Open / PDF
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteQuotation(q)}
+                              className="p-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-500 text-rose-400 hover:text-white border border-rose-500/30 transition align-middle"
+                              title="Delete Quotation"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
                             </button>
                           </td>
                         </tr>
