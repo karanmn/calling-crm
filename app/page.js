@@ -174,6 +174,22 @@ const BOTTLE_CATALOG = [
   { name: "Handwash Pump", rate: 8, moq: 10, unit: "pcs" }
 ];
 
+// 🎁 BUSINESS STARTER KITS CATALOG (12 Starter Kits + Optional Bottle Stickers)
+const STARTER_KITS_CATALOG = [
+  { name: "Hand Wash Starter Kit (Dettol)", kitRate: 3500, withStickersRate: 3740, hasStickersOption: true },
+  { name: "Hand Wash Starter Kit (Rose)", kitRate: 3500, withStickersRate: 3740, hasStickersOption: true },
+  { name: "Hand Wash Starter Kit (Lavender)", kitRate: 3500, withStickersRate: 3740, hasStickersOption: true },
+  { name: "Dishwash Starter Kit", kitRate: 2899, withStickersRate: 3139, hasStickersOption: true },
+  { name: "Glass Cleaner Starter Kit", kitRate: 2999, withStickersRate: 3419, hasStickersOption: true },
+  { name: "Fabric Wash Starter Kit", kitRate: 3149, withStickersRate: 3539, hasStickersOption: true },
+  { name: "Bathroom Cleaner Starter Kit", kitRate: 2299, withStickersRate: 2539, hasStickersOption: true },
+  { name: "Toilet Cleaner Starter Kit (500 ml)", kitRate: 3500, withStickersRate: 4040, hasStickersOption: true },
+  { name: "Toilet Cleaner Starter Kit 2.0 (1 Ltr)", kitRate: 2900, withStickersRate: 3320, hasStickersOption: true },
+  { name: "Floor Cleaner Kit (Lemonade)", kitRate: 1999, withStickersRate: 2209, hasStickersOption: true },
+  { name: "Floor Cleaner Kit (Rose)", kitRate: 1999, withStickersRate: 2209, hasStickersOption: true },
+  { name: "Phenyl Starter Kit (3 Flavours)", kitRate: 3799, withStickersRate: 3799, hasStickersOption: false }
+];
+
 // 🛡️ OFFICIAL 12 OBJECTION HANDLING SCRIPTS
 const OBJECTION_SCRIPTS = [
   {
@@ -395,7 +411,11 @@ export default function KhushaliCallerCRM() {
   const [quoteCustomerName, setQuoteCustomerName] = useState("Wholesale Buyer");
   const [quoteCustomerPhone, setQuoteCustomerPhone] = useState("");
   const [quoteCustomerCity, setQuoteCustomerCity] = useState("Jaipur, Rajasthan");
+  const [quoteIdType, setQuoteIdType] = useState("GST");
+  const [quoteIdNumber, setQuoteIdNumber] = useState("");
   const [quoteTaxMode, setQuoteTaxMode] = useState("AUTO");
+  const [quotePackagingCharges, setQuotePackagingCharges] = useState("");
+  const [quoteCourierCharges, setQuoteCourierCharges] = useState("");
   const [quoteItems, setQuoteItems] = useState([
     { id: 1, itemType: "CHEMICAL", productName: PRODUCT_CATALOG[3].name, flavour: PRODUCT_CATALOG[3].flavours[0], tier: "tier25", qty: 25, unit: "kg", customPrice: 120 },
     { id: 2, itemType: "CHEMICAL", productName: PRODUCT_CATALOG[0].name, flavour: PRODUCT_CATALOG[0].flavours[0], tier: "tier25", qty: 25, unit: "kg", customPrice: 250 }
@@ -681,7 +701,11 @@ export default function KhushaliCallerCRM() {
       setQuoteCustomerPhone("");
       setQuoteCustomerCity("Jaipur, Rajasthan");
     }
+    setQuoteIdType("GST");
+    setQuoteIdNumber("");
     setQuoteTaxMode("AUTO");
+    setQuotePackagingCharges("");
+    setQuoteCourierCharges("");
     setQuoteModalOpen(true);
   };
 
@@ -691,6 +715,12 @@ export default function KhushaliCallerCRM() {
       setQuoteItems(prev => [
         ...prev,
         { id: Date.now() + Math.random(), itemType: "BOTTLE", productName: b.name, flavour: "", tier: "pcs", qty: b.moq, unit: "pcs", customPrice: b.rate }
+      ]);
+    } else if (type === "KIT") {
+      const k = STARTER_KITS_CATALOG[0];
+      setQuoteItems(prev => [
+        ...prev,
+        { id: Date.now() + Math.random(), itemType: "KIT", productName: k.name, flavour: "Kit Only", tier: "kitOnly", qty: 1, unit: "kit", customPrice: k.kitRate }
       ]);
     } else {
       const p = PRODUCT_CATALOG[0];
@@ -712,6 +742,13 @@ export default function KhushaliCallerCRM() {
           updated.customPrice = foundB.rate;
           updated.unit = "pcs";
           updated.flavour = "";
+        } else if (updated.itemType === "KIT") {
+          const foundK = STARTER_KITS_CATALOG.find(k => k.name === patch.productName) || STARTER_KITS_CATALOG[0];
+          const useStickers = updated.tier === "withStickers" && foundK.hasStickersOption;
+          updated.customPrice = useStickers ? foundK.withStickersRate : foundK.kitRate;
+          updated.unit = "kit";
+          updated.flavour = useStickers ? "With Stickers" : "Kit Only";
+          if (!foundK.hasStickersOption) updated.tier = "kitOnly";
         } else {
           const foundP = PRODUCT_CATALOG.find(p => p.name === patch.productName) || PRODUCT_CATALOG[0];
           updated.customPrice = foundP.rates[updated.tier] || foundP.rates.tier25;
@@ -725,6 +762,13 @@ export default function KhushaliCallerCRM() {
         updated.customPrice = foundP.rates[patch.tier] || foundP.rates.tier25;
       }
 
+      if (patch.tier && updated.itemType === "KIT") {
+        const foundK = STARTER_KITS_CATALOG.find(k => k.name === updated.productName) || STARTER_KITS_CATALOG[0];
+        const useStickers = patch.tier === "withStickers" && foundK.hasStickersOption;
+        updated.customPrice = useStickers ? foundK.withStickersRate : foundK.kitRate;
+        updated.flavour = useStickers ? "With Stickers" : "Kit Only";
+      }
+
       return updated;
     }));
   };
@@ -734,26 +778,31 @@ export default function KhushaliCallerCRM() {
   };
 
   const quoteSummary = useMemo(() => {
-    let totalAmount = 0;
+    let itemsSubtotal = 0;
     const rows = quoteItems.map(item => {
       const qty = Number(item.qty) || 0;
       const price = Number(item.customPrice) || 0;
       const lineTotal = Math.round(qty * price);
-      totalAmount += lineTotal;
+      itemsSubtotal += lineTotal;
       return { ...item, qty, price, lineTotal };
     });
+    const packagingCharges = Math.max(0, Math.round(Number(quotePackagingCharges) || 0));
+    const courierCharges = Math.max(0, Math.round(Number(quoteCourierCharges) || 0));
+    const totalAmount = itemsSubtotal + packagingCharges + courierCharges;
     const gstIncluded = Math.round((totalAmount * 18) / 118);
     const taxableBase = totalAmount - gstIncluded;
-    return { rows, totalAmount, gstIncluded, taxableBase };
-  }, [quoteItems]);
+    return { rows, itemsSubtotal, packagingCharges, courierCharges, totalAmount, gstIncluded, taxableBase };
+  }, [quoteItems, quotePackagingCharges, quoteCourierCharges]);
 
   const generateQuotationWhatsAppMessage = () => {
     const lines = [
-      "*KHUSHALI CHEMICALS - QUOTATION*",
+      "*KHUSHALI CHEMICALS - PERFORMA INVOICE*",
       "📍 Jaipur, Rajasthan | 📞 +91 8905878950",
       "GST: 08PBDPS5444B1ZD | Web: khushalichemical.com",
       "------------------------------------------",
-      `*Client:* ${quoteCustomerName || "Valued Buyer"} (${quoteCustomerCity || "India"})`,
+      `*Client:* ${quoteCustomerName || "Valued Buyer"}`,
+      `*Address:* ${quoteCustomerCity || "India"}`,
+      ...(quoteIdNumber.trim() ? [`*${quoteIdType === "AADHAR" ? "Aadhar No." : "GSTIN"}:* ${quoteIdNumber.trim()}`] : []),
       `*Date:* ${new Date().toLocaleDateString("en-IN")}`,
       "------------------------------------------",
       "*ORDER SUMMARY (18% GST Included):*"
@@ -767,6 +816,11 @@ export default function KhushaliCallerCRM() {
     });
 
     lines.push("------------------------------------------");
+    if (quoteSummary.packagingCharges > 0 || quoteSummary.courierCharges > 0) {
+      lines.push(`🧾 Items Subtotal: Rs.${quoteSummary.itemsSubtotal.toLocaleString("en-IN")}`);
+      if (quoteSummary.packagingCharges > 0) lines.push(`📦 Packaging Charges: Rs.${quoteSummary.packagingCharges.toLocaleString("en-IN")}`);
+      if (quoteSummary.courierCharges > 0) lines.push(`🚚 Courier Charges: Rs.${quoteSummary.courierCharges.toLocaleString("en-IN")}`);
+    }
     lines.push(`💰 *TOTAL INVOICE VALUE: Rs.${quoteSummary.totalAmount.toLocaleString("en-IN")}*`);
     lines.push(`(18% GST included: Rs.${quoteSummary.gstIncluded.toLocaleString("en-IN")})`);
     lines.push("\nTo confirm this order, kindly reply to this message or call 8905878950.");
@@ -887,7 +941,7 @@ export default function KhushaliCallerCRM() {
       doc.setFont("helvetica", "bold");
       doc.setFontSize(13);
       doc.setTextColor(15, 23, 42);
-      doc.text("Quotation / Estimate", pageW / 2, y, { align: "center" });
+      doc.text("Performa Invoice", pageW / 2, y, { align: "center" });
       y += 4;
 
       // Header & Quote To Box
@@ -904,7 +958,7 @@ export default function KhushaliCallerCRM() {
               styles: { fontStyle: "bold", valign: "top", cellWidth: contentW * 0.58 }
             },
             {
-              content: `Quotation No.
+              content: `Invoice No.
 ${quoteNo}`,
               styles: { valign: "top", cellWidth: contentW * 0.21 }
             },
@@ -924,9 +978,10 @@ ${isRajasthan ? "Rajasthan (CGST+SGST)" : "Out of RJ (IGST 18%)"}`,
           ],
           [
             {
-              content: `Quote To:
+              content: `Bill To:
 ${quoteCustomerName || "Valued Buyer"}
-City / State: ${quoteCustomerCity || "India"}${quoteCustomerPhone ? `
+Address: ${quoteCustomerCity || "India"}${quoteIdNumber.trim() ? `
+${quoteIdType === "AADHAR" ? "Aadhar No." : "GSTIN"}: ${quoteIdNumber.trim()}` : ""}${quoteCustomerPhone ? `
 Contact No.: ${quoteCustomerPhone}` : ""}`,
               colSpan: 3,
               styles: { fontStyle: "bold" }
@@ -947,7 +1002,7 @@ Contact No.: ${quoteCustomerPhone}` : ""}`,
           String(idx + 1),
           `${r.productName}${flavLabel}`,
           String(r.qty),
-          r.unit === "kg" ? "Kg" : "Pcs",
+          r.unit === "kg" ? "Kg" : r.unit === "kit" ? "Kit" : "Pcs",
           `Rs. ${fmt(baseUnitPrice)}`,
           `Rs. ${fmt(rowGst)} (18%)`,
           `Rs. ${fmt(r.lineTotal)}`
@@ -985,14 +1040,15 @@ Contact No.: ${quoteCustomerPhone}` : ""}`,
       y = doc.lastAutoTable.finalY;
 
       // Words & Amounts Summary
+      const extraChargesLines = [
+        quoteSummary.packagingCharges > 0 ? `Packaging Charges: Rs. ${fmt(quoteSummary.packagingCharges)}` : "",
+        quoteSummary.courierCharges > 0 ? `Courier Charges: Rs. ${fmt(quoteSummary.courierCharges)}` : ""
+      ].filter(Boolean).join("\n");
+      const extraChargesBlock = extraChargesLines ? `${extraChargesLines}\n` : "";
+
       const taxBreakdownText = isRajasthan
-        ? `Taxable Sub Total: Rs. ${fmt(quoteSummary.taxableBase)}
-CGST (9%): Rs. ${fmt(halfGst)}
-SGST (9%): Rs. ${fmt(halfGst)}
-Total Payable: Rs. ${fmt(quoteSummary.totalAmount)}`
-        : `Taxable Sub Total: Rs. ${fmt(quoteSummary.taxableBase)}
-IGST (18%): Rs. ${fmt(quoteSummary.gstIncluded)}
-Total Payable: Rs. ${fmt(quoteSummary.totalAmount)}`;
+        ? `Items Sub Total: Rs. ${fmt(quoteSummary.itemsSubtotal)}\n${extraChargesBlock}Taxable Value: Rs. ${fmt(quoteSummary.taxableBase)}\nCGST (9%): Rs. ${fmt(halfGst)}\nSGST (9%): Rs. ${fmt(halfGst)}\nTotal Payable: Rs. ${fmt(quoteSummary.totalAmount)}`
+        : `Items Sub Total: Rs. ${fmt(quoteSummary.itemsSubtotal)}\n${extraChargesBlock}Taxable Value: Rs. ${fmt(quoteSummary.taxableBase)}\nIGST (18%): Rs. ${fmt(quoteSummary.gstIncluded)}\nTotal Payable: Rs. ${fmt(quoteSummary.totalAmount)}`;
 
       doc.autoTable({
         startY: y,
@@ -1002,7 +1058,7 @@ Total Payable: Rs. ${fmt(quoteSummary.totalAmount)}`;
         body: [
           [
             {
-              content: `Estimate Amount In Words:
+              content: `Invoice Amount In Words:
 ${numberToIndianWords(quoteSummary.totalAmount)}`,
               styles: { cellWidth: contentW * 0.52, fontStyle: "bold", valign: "top" }
             },
@@ -1080,7 +1136,7 @@ ${numberToIndianWords(quoteSummary.totalAmount)}`,
         doc.text(`Supported Apps: GPay, PhonePe, Paytm, BHIM & all UPI apps`, margin + 35, y + 25);
       }
 
-      doc.save(`Quotation_${safeName}_${dateStr}.pdf`);
+      doc.save(`Performa_Invoice_${safeName}_${dateStr}.pdf`);
     } catch (err) {
       // Fallback: Clean hidden iframe Print-to-PDF (no popup blocker, no oklch crash)
       const iframe = document.createElement("iframe");
@@ -1101,14 +1157,14 @@ ${numberToIndianWords(quoteSummary.totalAmount)}`,
           th, td { border: 1px solid #334155; padding: 5px; }
           th { background: #f1f5f9; }
         </style></head><body>
-        <h3 style="text-align:center;margin:0 0 8px 0;">Quotation / Estimate</h3>
+        <h3 style="text-align:center;margin:0 0 8px 0;">Performa Invoice</h3>
         <table>
           <tr>
             <td style="width:58%;"><b>KHUSHALI CHEMICAL</b><br/>Phone: 9216273399 / 8905878950<br/>Email: Rohitsambhawani@gmail.com<br/>GSTIN: 08PBDPS5444B1ZD | State: 08-Rajasthan</td>
             <td style="width:21%;">Quotation No.<br/><b>${quoteNo}</b></td>
             <td style="width:21%;">Date<br/><b>${dateStr}</b></td>
           </tr>
-          <tr><td colspan="3"><b>Quote To:</b> ${quoteCustomerName || "Valued Buyer"} (${quoteCustomerCity || "India"})${quoteCustomerPhone ? ` • ${quoteCustomerPhone}` : ""}</td></tr>
+          <tr><td colspan="3"><b>Bill To:</b> ${quoteCustomerName || "Valued Buyer"}<br/><b>Address:</b> ${quoteCustomerCity || "India"}${quoteIdNumber.trim() ? ` | <b>${quoteIdType === "AADHAR" ? "Aadhar No." : "GSTIN"}:</b> ${quoteIdNumber.trim()}` : ""}${quoteCustomerPhone ? ` | <b>Contact:</b> ${quoteCustomerPhone}` : ""}</td></tr>
         </table>
         <table>
           <thead><tr><th>#</th><th>Item Name</th><th>Qty</th><th>Unit</th><th>Price/Unit</th><th>GST (18%)</th><th>Amount</th></tr></thead>
@@ -2660,7 +2716,7 @@ ${numberToIndianWords(quoteSummary.totalAmount)}`,
               <h3 className="text-xl font-black text-white mt-0.5">Create & Send Quotation</h3>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
               <div>
                 <label className="text-xs font-semibold text-slate-400 block mb-1">Buyer / Business Name</label>
                 <input
@@ -2681,13 +2737,25 @@ ${numberToIndianWords(quoteSummary.totalAmount)}`,
                 />
               </div>
               <div>
-                <label className="text-xs font-semibold text-slate-400 block mb-1">City & State</label>
-                <input
-                  type="text"
-                  value={quoteCustomerCity}
-                  onChange={(e) => setQuoteCustomerCity(e.target.value)}
-                  className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-emerald-500"
-                />
+                <label className="text-xs font-semibold text-slate-400 block mb-1">Customer ID (GST / Aadhar)</label>
+                <div className="flex gap-1.5">
+                  <select
+                    value={quoteIdType}
+                    onChange={(e) => setQuoteIdType(e.target.value)}
+                    className="bg-slate-950 border border-slate-800 rounded-xl px-2 py-2 text-xs text-cyan-300 font-semibold focus:outline-none focus:border-emerald-500"
+                  >
+                    <option value="GST">GST No.</option>
+                    <option value="AADHAR">Aadhar</option>
+                  </select>
+                  <input
+                    type="text"
+                    value={quoteIdNumber}
+                    onChange={(e) => setQuoteIdNumber(quoteIdType === "GST" ? e.target.value.toUpperCase() : e.target.value.replace(/[^0-9]/g, ""))}
+                    placeholder={quoteIdType === "GST" ? "08XXXXX..." : "12-digit Aadhar"}
+                    maxLength={quoteIdType === "GST" ? 15 : 12}
+                    className="w-full bg-slate-950 border border-slate-800 rounded-xl px-2.5 py-2 text-xs text-white font-mono focus:outline-none focus:border-emerald-500"
+                  />
+                </div>
               </div>
               <div>
                 <label className="text-xs font-semibold text-slate-400 block mb-1">GST Type (PDF)</label>
@@ -2696,10 +2764,20 @@ ${numberToIndianWords(quoteSummary.totalAmount)}`,
                   onChange={(e) => setQuoteTaxMode(e.target.value)}
                   className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-xs text-amber-300 font-semibold focus:outline-none focus:border-emerald-500"
                 >
-                  <option value="AUTO">Auto (By City/State)</option>
+                  <option value="AUTO">Auto (By Address)</option>
                   <option value="INTRA_RJ">Rajasthan (CGST 9% + SGST 9%)</option>
                   <option value="INTER_IGST">Out of Rajasthan (IGST 18%)</option>
                 </select>
+              </div>
+              <div className="sm:col-span-2 lg:col-span-4">
+                <label className="text-xs font-semibold text-slate-400 block mb-1">Complete Address</label>
+                <input
+                  type="text"
+                  value={quoteCustomerCity}
+                  onChange={(e) => setQuoteCustomerCity(e.target.value)}
+                  placeholder="House/Shop No., Street, Area, City, State, Pincode"
+                  className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-emerald-500"
+                />
               </div>
             </div>
 
@@ -2719,6 +2797,13 @@ ${numberToIndianWords(quoteSummary.totalAmount)}`,
                 >
                   + Add Bottle / Can / Cap (pcs)
                 </button>
+                <button
+                  type="button"
+                  onClick={() => addQuoteRow("KIT")}
+                  className="px-3 py-1.5 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-300 text-xs font-bold"
+                >
+                  + Add Starter Kit
+                </button>
               </div>
               <span className="text-[11px] text-cyan-400">Tip: Price box me rate direct change kar sakte hain</span>
             </div>
@@ -2736,6 +2821,8 @@ ${numberToIndianWords(quoteSummary.totalAmount)}`,
                       >
                         {row.itemType === "BOTTLE"
                           ? BOTTLE_CATALOG.map(b => <option key={b.name} value={b.name}>{b.name} (₹{b.rate})</option>)
+                          : row.itemType === "KIT"
+                          ? STARTER_KITS_CATALOG.map(k => <option key={k.name} value={k.name}>{k.name} (₹{k.kitRate})</option>)
                           : PRODUCT_CATALOG.map(p => <option key={p.name} value={p.name}>{p.name}</option>)}
                       </select>
                     </div>
@@ -2766,6 +2853,20 @@ ${numberToIndianWords(quoteSummary.totalAmount)}`,
                         <option value="tier5">5kg Rate</option>
                         <option value="tier25">{row.productName.includes("Room Freshener") ? "10kg Rate" : "25kg Rate"}</option>
                         <option value="tier50">50kg Rate</option>
+                      </select>
+                    </div>
+                  ) : row.itemType === "KIT" ? (
+                    <div className="sm:col-span-2">
+                      <label className="block text-[9px] text-slate-500 mb-0.5">Kit Option</label>
+                      <select
+                        value={row.tier}
+                        onChange={(e) => updateQuoteRow(row.id, { tier: e.target.value })}
+                        className="w-full bg-slate-900 border border-amber-500/40 rounded-lg px-2 py-2 text-amber-300 text-[11px] font-semibold"
+                      >
+                        <option value="kitOnly">Kit Only</option>
+                        {(STARTER_KITS_CATALOG.find(k => k.name === row.productName)?.hasStickersOption) && (
+                          <option value="withStickers">+ Stickers</option>
+                        )}
                       </select>
                     </div>
                   ) : (
@@ -2812,7 +2913,48 @@ ${numberToIndianWords(quoteSummary.totalAmount)}`,
               ))}
             </div>
 
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 bg-slate-950/70 border border-slate-800 rounded-2xl p-3">
+              <div>
+                <label className="text-[11px] font-semibold text-slate-400 block mb-1">Packaging Charges (₹)</label>
+                <input
+                  type="number"
+                  min="0"
+                  placeholder="0"
+                  value={quotePackagingCharges}
+                  onChange={(e) => setQuotePackagingCharges(e.target.value)}
+                  className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white font-mono focus:outline-none focus:border-emerald-500"
+                />
+              </div>
+              <div>
+                <label className="text-[11px] font-semibold text-slate-400 block mb-1">Courier / Transport Charges (₹)</label>
+                <input
+                  type="number"
+                  min="0"
+                  placeholder="0"
+                  value={quoteCourierCharges}
+                  onChange={(e) => setQuoteCourierCharges(e.target.value)}
+                  className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white font-mono focus:outline-none focus:border-emerald-500"
+                />
+              </div>
+            </div>
+
             <div className="bg-slate-950 border border-slate-800 rounded-2xl p-4 space-y-1.5 text-xs">
+              <div className="flex justify-between text-slate-400">
+                <span>Items Subtotal:</span>
+                <span className="font-mono">Rs.{quoteSummary.itemsSubtotal.toLocaleString("en-IN")}</span>
+              </div>
+              {quoteSummary.packagingCharges > 0 && (
+                <div className="flex justify-between text-amber-300">
+                  <span>Packaging Charges:</span>
+                  <span className="font-mono">+ Rs.{quoteSummary.packagingCharges.toLocaleString("en-IN")}</span>
+                </div>
+              )}
+              {quoteSummary.courierCharges > 0 && (
+                <div className="flex justify-between text-sky-300">
+                  <span>Courier Charges:</span>
+                  <span className="font-mono">+ Rs.{quoteSummary.courierCharges.toLocaleString("en-IN")}</span>
+                </div>
+              )}
               <div className="flex justify-between text-slate-400">
                 <span>Base Taxable Amount:</span>
                 <span className="font-mono">Rs.{quoteSummary.taxableBase.toLocaleString("en-IN")}</span>
@@ -3701,10 +3843,10 @@ ${numberToIndianWords(quoteSummary.totalAmount)}`,
 
               <div className="grid grid-cols-2 gap-2">
                 <div>
-                  <label className="text-xs font-semibold text-slate-300 block mb-1">City / Location</label>
+                  <label className="text-xs font-semibold text-slate-300 block mb-1">Complete Address</label>
                   <input
                     type="text"
-                    placeholder="e.g. Sikar, Kota"
+                    placeholder="e.g. Shop 12, Main Market, Sikar, Rajasthan"
                     value={newLeadForm.city}
                     onChange={(e) => setNewLeadForm({ ...newLeadForm, city: e.target.value })}
                     className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-emerald-500"
@@ -3803,9 +3945,10 @@ ${numberToIndianWords(quoteSummary.totalAmount)}`,
 
               <div className="grid grid-cols-2 gap-2">
                 <div>
-                  <label className="text-xs font-semibold text-slate-300 block mb-1">City</label>
+                  <label className="text-xs font-semibold text-slate-300 block mb-1">Complete Address</label>
                   <input
                     type="text"
+                    placeholder="Full address with city & state"
                     value={editLeadForm.city}
                     onChange={(e) => setEditLeadForm({ ...editLeadForm, city: e.target.value })}
                     className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-emerald-500"
