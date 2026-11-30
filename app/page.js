@@ -8,7 +8,7 @@ import {
   Contact, Building2, Zap, BookOpen, ShieldAlert, 
   Users, Copy, Check, Sparkles, FlaskConical, BarChart3, 
   ChevronDown, ChevronUp, GitMerge, AlertTriangle,
-  Package, Trash2, Send, Download
+  Package, Trash2, Send, Download, FileText
 } from "lucide-react";
 
 const FOLLOWUP_FLOW = [
@@ -341,6 +341,8 @@ const formatMonthLabel = (ym) => {
   return `${months[mIdx] || m} ${y}`;
 };
 
+
+
 // 📲 WHATSAPP TEMPLATE GENERATOR (5 HIGH-CONVERTING TEMPLATES)
 const buildWhatsAppTemplate = (type, lead, callerName) => {
   const name = lead?.["Name"] || "Sir";
@@ -416,6 +418,11 @@ export default function KhushaliCallerCRM() {
   const [quoteTaxMode, setQuoteTaxMode] = useState("AUTO");
   const [quotePackagingCharges, setQuotePackagingCharges] = useState("");
   const [quoteCourierCharges, setQuoteCourierCharges] = useState("");
+  const [savedQuotations, setSavedQuotations] = useState([]);
+  const [loadingQuotes, setLoadingQuotes] = useState(false);
+  const [showSavedQuotesPanel, setShowSavedQuotesPanel] = useState(true);
+  const [quoteSearchQuery, setQuoteSearchQuery] = useState("");
+  const [lastSavedQuoteSig, setLastSavedQuoteSig] = useState("");
   const [quoteItems, setQuoteItems] = useState([
     { id: 1, itemType: "CHEMICAL", productName: PRODUCT_CATALOG[3].name, flavour: PRODUCT_CATALOG[3].flavours[0], tier: "tier25", qty: 25, unit: "kg", customPrice: 120 },
     { id: 2, itemType: "CHEMICAL", productName: PRODUCT_CATALOG[0].name, flavour: PRODUCT_CATALOG[0].flavours[0], tier: "tier25", qty: 25, unit: "kg", customPrice: 250 }
@@ -648,9 +655,82 @@ export default function KhushaliCallerCRM() {
     }
   };
 
+  const fetchSavedQuotations = async () => {
+    setLoadingQuotes(true);
+    try {
+      const urls = [
+        CALLER_PROFILES.piyush.sheetApiUrl,
+        CALLER_PROFILES.garv.sheetApiUrl
+      ].filter(Boolean);
+
+      const allQuotes = [];
+      const seenKeys = new Set();
+
+      await Promise.all(
+        urls.map(async (baseUrl) => {
+          try {
+            const sep = baseUrl.includes("?") ? "&" : "?";
+            const res = await fetch(`${baseUrl}${sep}action=get_quotations`);
+            const data = await res.json();
+            if (data && data.status === "success" && Array.isArray(data.quotations)) {
+              data.quotations.forEach((q, idx) => {
+                const key = `${q.quoteNo || idx}_${q.createdAt || q.date || ""}`;
+                if (seenKeys.has(key)) return;
+                seenKeys.add(key);
+                let parsedItems = [];
+                try {
+                  parsedItems = typeof q.itemsJson === "string" ? JSON.parse(q.itemsJson || "[]") : (Array.isArray(q.items) ? q.items : []);
+                } catch (e) {}
+                allQuotes.push({
+                  id: q.quoteNo || `sheet-${idx}`,
+                  quoteNo: q.quoteNo || "",
+                  createdAt: q.createdAt || "",
+                  date: q.date || "",
+                  callerId: q.callerId || "",
+                  callerName: q.callerName || "",
+                  customerName: q.customerName || "Valued Buyer",
+                  customerPhone: q.customerPhone || "",
+                  customerAddress: q.customerAddress || "",
+                  idType: q.idType || "GST",
+                  idNumber: q.idNumber || "",
+                  taxMode: q.taxMode || "AUTO",
+                  itemsSummary: q.itemsSummary || "",
+                  items: parsedItems,
+                  packagingCharges: Number(q.packagingCharges) || 0,
+                  courierCharges: Number(q.courierCharges) || 0,
+                  totalAmount: Number(q.totalAmount) || 0,
+                });
+              });
+            }
+          } catch (e) {
+            console.warn("Sheet quotations fetch error:", e);
+          }
+        })
+      );
+
+      if (allQuotes.length > 0) {
+        allQuotes.sort((a, b) => (b.createdAt || "").localeCompare(a.createdAt || ""));
+        setSavedQuotations(allQuotes);
+        try { localStorage.setItem("khushali_saved_quotations", JSON.stringify(allQuotes)); } catch (e) {}
+      } else {
+        const cached = JSON.parse(localStorage.getItem("khushali_saved_quotations") || "[]");
+        if (cached.length > 0) setSavedQuotations(cached);
+      }
+    } catch (err) {
+      console.warn("Quotations fetch error:", err);
+      try {
+        const cached = JSON.parse(localStorage.getItem("khushali_saved_quotations") || "[]");
+        if (cached.length > 0) setSavedQuotations(cached);
+      } catch (e) {}
+    } finally {
+      setLoadingQuotes(false);
+    }
+  };
+
   useEffect(() => {
     if (loggedInCaller) {
       fetchCallerSheet();
+      fetchSavedQuotations();
     }
   }, [loggedInCaller]);
 
@@ -706,6 +786,105 @@ export default function KhushaliCallerCRM() {
     setQuoteTaxMode("AUTO");
     setQuotePackagingCharges("");
     setQuoteCourierCharges("");
+    setLastSavedQuoteSig("");
+    setQuoteModalOpen(true);
+  };
+
+  const saveCurrentQuotationToCloud = async (customQuoteNo = null) => {
+    if (!loggedInCaller) return;
+    const sig = JSON.stringify({
+      n: quoteCustomerName,
+      p: quoteCustomerPhone,
+      a: quoteCustomerCity,
+      idT: quoteIdType,
+      idN: quoteIdNumber,
+      pkg: quoteSummary.packagingCharges,
+      cur: quoteSummary.courierCharges,
+      rows: quoteSummary.rows.map(r => [r.productName, r.flavour, r.qty, r.price])
+    });
+    if (sig === lastSavedQuoteSig) return; // Avoid duplicate save when user clicks PDF + WhatsApp for same quote
+    setLastSavedQuoteSig(sig);
+
+    const nowObj = new Date();
+    const quoteNo = customQuoteNo || ("QT-" + Date.now().toString().slice(-4));
+    const dateStr = `${String(nowObj.getDate()).padStart(2, "0")}-${String(nowObj.getMonth() + 1).padStart(2, "0")}-${nowObj.getFullYear()}`;
+    const itemsSummary = quoteSummary.rows.map(r => {
+      const flav = r.flavour && !r.flavour.startsWith("Standard") ? ` (${r.flavour})` : "";
+      return `${r.qty} ${r.unit} x ${r.productName}${flav}`;
+    }).join(", ");
+
+    const localObj = {
+      id: "local-" + Date.now(),
+      quoteNo,
+      createdAt: nowObj.toISOString(),
+      date: dateStr,
+      callerId: loggedInCaller.id,
+      callerName: loggedInCaller.name,
+      customerName: quoteCustomerName || "Valued Buyer",
+      customerPhone: quoteCustomerPhone || "",
+      customerAddress: quoteCustomerCity || "",
+      idType: quoteIdType,
+      idNumber: quoteIdNumber.trim(),
+      taxMode: quoteTaxMode,
+      itemsSummary,
+      items: quoteSummary.rows,
+      packagingCharges: quoteSummary.packagingCharges,
+      courierCharges: quoteSummary.courierCharges,
+      totalAmount: quoteSummary.totalAmount,
+    };
+
+    setSavedQuotations(prev => {
+      const next = [localObj, ...prev];
+      try { localStorage.setItem("khushali_saved_quotations", JSON.stringify(next)); } catch (e) {}
+      return next;
+    });
+
+    try {
+      const targetQuoteSheetUrl = loggedInCaller.sheetApiUrl || CALLER_PROFILES.piyush.sheetApiUrl;
+      if (targetQuoteSheetUrl) {
+        await fetch(targetQuoteSheetUrl, {
+          method: "POST",
+          mode: "no-cors",
+          headers: { "Content-Type": "text/plain;charset=utf-8" },
+          body: JSON.stringify({
+            action: "save_quotation",
+            quoteNo,
+            createdAt: localObj.createdAt,
+            date: dateStr,
+            callerId: localObj.callerId,
+            callerName: localObj.callerName,
+            customerName: localObj.customerName,
+            customerPhone: localObj.customerPhone,
+            customerAddress: localObj.customerAddress,
+            idType: localObj.idType,
+            idNumber: localObj.idNumber,
+            taxMode: localObj.taxMode,
+            itemsSummary,
+            itemsJson: JSON.stringify(quoteSummary.rows),
+            packagingCharges: quoteSummary.packagingCharges,
+            courierCharges: quoteSummary.courierCharges,
+            totalAmount: quoteSummary.totalAmount,
+          })
+        });
+      }
+    } catch (err) {
+      console.warn("Google Sheet quotation save error:", err);
+    }
+  };
+
+  const handleLoadSavedQuote = (q) => {
+    setQuoteCustomerName(q.customerName || "Valued Buyer");
+    setQuoteCustomerPhone(q.customerPhone || "");
+    setQuoteCustomerCity(q.customerAddress || "Jaipur, Rajasthan");
+    setQuoteIdType(q.idType || "GST");
+    setQuoteIdNumber(q.idNumber || "");
+    setQuoteTaxMode(q.taxMode || "AUTO");
+    setQuotePackagingCharges(q.packagingCharges ? String(q.packagingCharges) : "");
+    setQuoteCourierCharges(q.courierCharges ? String(q.courierCharges) : "");
+    if (Array.isArray(q.items) && q.items.length > 0) {
+      setQuoteItems(q.items.map((it, idx) => ({ ...it, id: Date.now() + idx })));
+    }
+    setLastSavedQuoteSig("LOADED");
     setQuoteModalOpen(true);
   };
 
@@ -859,6 +1038,7 @@ export default function KhushaliCallerCRM() {
   const handleDownloadQuotationPDF = async () => {
     setDownloadingPdf(true);
     const quoteNo = "QT-" + Date.now().toString().slice(-4);
+    saveCurrentQuotationToCloud(quoteNo);
     const nowObj = new Date();
     const dateStr = `${String(nowObj.getDate()).padStart(2, "0")}-${String(nowObj.getMonth() + 1).padStart(2, "0")}-${nowObj.getFullYear()}`;
     const totalQty = quoteSummary.rows.reduce((s, r) => s + (Number(r.qty) || 0), 0);
@@ -2152,7 +2332,7 @@ ${numberToIndianWords(quoteSummary.totalAmount)}`,
           </button>
 
           <button
-            onClick={fetchCallerSheet}
+            onClick={() => { fetchCallerSheet(); fetchSavedQuotations(); }}
             className="flex items-center gap-1.5 bg-slate-900 border border-slate-800 px-3 py-2 rounded-xl text-xs text-slate-300 hover:bg-slate-800 transition"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} /> Sync
@@ -2411,6 +2591,121 @@ ${numberToIndianWords(quoteSummary.totalAmount)}`,
                         </tr>
                       ))
                     )}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+
+          {/* 📄 SAVED QUOTATIONS / PERFORMA INVOICES LOG (ADMIN MASTER VIEW) */}
+          <div className="bg-slate-950/80 border border-emerald-500/30 rounded-2xl overflow-hidden">
+            <div className="px-4 py-3 flex flex-wrap justify-between items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setShowSavedQuotesPanel(!showSavedQuotesPanel)}
+                className="flex items-center gap-2 text-xs font-bold text-emerald-400 hover:text-emerald-300 transition"
+              >
+                <FileText className="w-4 h-4" />
+                <span>Saved Quotations / Performa Invoices ({savedQuotations.filter(q => adminCallerFilter === "all" || q.callerId === adminCallerFilter).length})</span>
+                {showSavedQuotesPanel ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+              </button>
+
+              <div className="flex items-center gap-2">
+                <input
+                  type="text"
+                  placeholder="Search quote by client / phone / item..."
+                  value={quoteSearchQuery}
+                  onChange={(e) => setQuoteSearchQuery(e.target.value)}
+                  className="bg-slate-900 border border-slate-800 rounded-lg px-2.5 py-1 text-[11px] text-white placeholder-slate-500 focus:outline-none focus:border-emerald-500"
+                />
+                <button
+                  type="button"
+                  onClick={fetchSavedQuotations}
+                  className="text-[11px] bg-slate-900 border border-slate-800 px-2.5 py-1 rounded-lg text-slate-300 hover:text-white flex items-center gap-1"
+                >
+                  <RefreshCw className={`w-3 h-3 ${loadingQuotes ? "animate-spin" : ""}`} /> Refresh
+                </button>
+              </div>
+            </div>
+
+            {showSavedQuotesPanel && (
+              <div className="overflow-x-auto border-t border-slate-800 max-h-72 overflow-y-auto">
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-slate-900 text-slate-400 uppercase text-[10px] sticky top-0">
+                    <tr>
+                      <th className="p-3">Date / PI No.</th>
+                      <th className="p-3">Caller</th>
+                      <th className="p-3">Customer & Address</th>
+                      <th className="p-3">Items & Charges</th>
+                      <th className="p-3 text-right">Total (₹)</th>
+                      <th className="p-3 text-right">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-800/60">
+                    {(() => {
+                      const filteredQuotes = savedQuotations.filter((q) => {
+                        if (adminCallerFilter !== "all" && q.callerId !== adminCallerFilter) return false;
+                        if (quoteSearchQuery.trim()) {
+                          const s = quoteSearchQuery.toLowerCase().trim();
+                          return (
+                            (q.customerName || "").toLowerCase().includes(s) ||
+                            (q.customerPhone || "").toLowerCase().includes(s) ||
+                            (q.itemsSummary || "").toLowerCase().includes(s) ||
+                            (q.quoteNo || "").toLowerCase().includes(s)
+                          );
+                        }
+                        return true;
+                      });
+                      if (filteredQuotes.length === 0) {
+                        return (
+                          <tr>
+                            <td colSpan={6} className="p-6 text-center text-slate-500">
+                              Abhi tak koi quotation save nahi hua hai. Quotation bana kar PDF / WhatsApp / Copy karne par automatic yahan save ho jayega.
+                            </td>
+                          </tr>
+                        );
+                      }
+                      return filteredQuotes.map((q) => (
+                        <tr key={q.id} className="hover:bg-slate-900/50">
+                          <td className="p-3 font-mono whitespace-nowrap">
+                            <div className="font-bold text-white">{q.date || "—"}</div>
+                            <div className="text-[10px] text-cyan-400">{q.quoteNo}</div>
+                          </td>
+                          <td className="p-3">
+                            <span className="text-[10px] bg-slate-800 text-slate-200 px-2 py-0.5 rounded font-bold">
+                              {q.callerName || q.callerId || "—"}
+                            </span>
+                          </td>
+                          <td className="p-3">
+                            <div className="font-bold text-white">{q.customerName}</div>
+                            <div className="text-[10px] text-emerald-400 font-mono">{q.customerPhone || "No phone"}{q.idNumber ? ` • ${q.idType}: ${q.idNumber}` : ""}</div>
+                            <div className="text-[10px] text-slate-400 truncate max-w-[200px]">{q.customerAddress || "—"}</div>
+                          </td>
+                          <td className="p-3 max-w-xs">
+                            <div className="text-[11px] text-slate-300 line-clamp-2">{q.itemsSummary || "—"}</div>
+                            {(q.packagingCharges > 0 || q.courierCharges > 0) && (
+                              <div className="text-[10px] text-amber-300 mt-0.5">
+                                {q.packagingCharges > 0 ? `Pkg: ₹${q.packagingCharges}` : ""}
+                                {q.packagingCharges > 0 && q.courierCharges > 0 ? " | " : ""}
+                                {q.courierCharges > 0 ? `Courier: ₹${q.courierCharges}` : ""}
+                              </div>
+                            )}
+                          </td>
+                          <td className="p-3 text-right font-black text-emerald-400 font-mono whitespace-nowrap">
+                            ₹{Number(q.totalAmount || 0).toLocaleString("en-IN")}
+                          </td>
+                          <td className="p-3 text-right whitespace-nowrap">
+                            <button
+                              type="button"
+                              onClick={() => handleLoadSavedQuote(q)}
+                              className="px-2.5 py-1 rounded-lg bg-indigo-500/20 hover:bg-indigo-500 text-indigo-300 hover:text-white border border-indigo-500/30 text-[11px] font-bold transition"
+                            >
+                              Open / PDF
+                            </button>
+                          </td>
+                        </tr>
+                      ));
+                    })()}
                   </tbody>
                 </table>
               </div>
@@ -2976,6 +3271,7 @@ ${numberToIndianWords(quoteSummary.totalAmount)}`,
                 href={buildWhatsAppUrl(quoteCustomerPhone, generateQuotationWhatsAppMessage())}
                 target="_blank"
                 rel="noreferrer"
+                onClick={() => saveCurrentQuotationToCloud()}
                 className="py-3 px-3 bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black rounded-xl shadow-lg shadow-emerald-500/20 transition flex items-center justify-center gap-2 text-xs"
               >
                 <Send className="w-4 h-4" /> Send on WhatsApp
@@ -2990,7 +3286,7 @@ ${numberToIndianWords(quoteSummary.totalAmount)}`,
               </button>
               <button
                 type="button"
-                onClick={() => handleCopyText(generateQuotationWhatsAppMessage(), "quote_copy")}
+                onClick={() => { saveCurrentQuotationToCloud(); handleCopyText(generateQuotationWhatsAppMessage(), "quote_copy"); }}
                 className="py-3 px-3 bg-slate-800 hover:bg-slate-700 text-white font-bold rounded-xl border border-slate-700 transition flex items-center justify-center gap-2 text-xs"
               >
                 {copiedId === "quote_copy" ? <Check className="w-4 h-4 text-emerald-400" /> : <Copy className="w-4 h-4" />}
