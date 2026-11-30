@@ -309,19 +309,29 @@ const normalizePhone10 = (raw) => {
   return digits.length >= 10 ? digits.slice(-10) : digits;
 };
 
-// Normalize Google Sheet dates (ISO, YYYY-MM-DD, DD/MM/YYYY, DD-MM-YYYY) to YYYY-MM-DD
+// Normalize Google Sheet dates (ISO UTC -> IST YYYY-MM-DD, DD/MM/YYYY, DD-MM-YYYY)
 const normalizeSheetDate = (raw) => {
   if (!raw) return "";
   const s = String(raw).trim();
   if (!s || s === "CLOSED") return s;
-  const isoPart = s.split("T")[0];
-  if (/^\d{4}-\d{2}-\d{2}$/.test(isoPart)) return isoPart;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+  if (s.includes("T")) {
+    const d = new Date(s);
+    if (!isNaN(d.getTime())) {
+      try {
+        return d.toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
+      } catch (e) {
+        return s.split("T")[0];
+      }
+    }
+    return s.split("T")[0];
+  }
   const dmy = s.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})/);
   if (dmy) {
     const [, dd, mm, yyyy] = dmy;
     return `${yyyy}-${mm.padStart(2, "0")}-${dd.padStart(2, "0")}`;
   }
-  return isoPart;
+  return s;
 };
 
 // Safe WhatsApp URL Builder (Prevents 9191 double country code)
@@ -347,7 +357,7 @@ const formatMonthLabel = (ym) => {
 const buildWhatsAppTemplate = (type, lead, callerName) => {
   const name = lead?.["Name"] || "Sir";
   const reqChem = lead?.["आपको कौन कौनसे chemical चाहिए?"] || "Cleaning Raw Materials";
-  const nextDate = lead?.["Next_Call_Date"] ? String(lead["Next_Call_Date"]).split("T")[0] : "जल्द";
+  const nextDate = normalizeSheetDate(lead?.["Next_Call_Date"]) || "जल्द";
   const nextTime = lead?.["Next_Call_Time"] || "";
 
   if (type === "sample_kit") {
@@ -423,6 +433,7 @@ export default function KhushaliCallerCRM() {
   const [showSavedQuotesPanel, setShowSavedQuotesPanel] = useState(true);
   const [quoteSearchQuery, setQuoteSearchQuery] = useState("");
   const [lastSavedQuoteSig, setLastSavedQuoteSig] = useState("");
+  const [quoteSavedMsg, setQuoteSavedMsg] = useState("");
   const [quoteItems, setQuoteItems] = useState([
     { id: 1, itemType: "CHEMICAL", productName: PRODUCT_CATALOG[3].name, flavour: PRODUCT_CATALOG[3].flavours[0], tier: "tier25", qty: 25, unit: "kg", customPrice: 120 },
     { id: 2, itemType: "CHEMICAL", productName: PRODUCT_CATALOG[0].name, flavour: PRODUCT_CATALOG[0].flavours[0], tier: "tier25", qty: 25, unit: "kg", customPrice: 250 }
@@ -532,7 +543,7 @@ export default function KhushaliCallerCRM() {
     if (matches && matches.length > 0) {
       matches.forEach((m) => uniqueDates.add(m.replace("[", "")));
     }
-    const lastCall = lead["Last_Call_Date"] ? String(lead["Last_Call_Date"]).split("T")[0] : "";
+    const lastCall = normalizeSheetDate(lead["Last_Call_Date"]);
     if (lastCall && /^\d{4}-\d{2}-\d{2}$/.test(lastCall)) {
       uniqueDates.add(lastCall);
     }
@@ -583,7 +594,7 @@ export default function KhushaliCallerCRM() {
 
     // Prefer leads NOT called today & NOT snoozed first
     const freshDue = dueLeads.filter((l) => {
-      const lc = l["Last_Call_Date"] ? String(l["Last_Call_Date"]).split("T")[0] : "";
+      const lc = normalizeSheetDate(l["Last_Call_Date"]);
       return lc !== todayDate && !currentSnoozed.includes(l._uniqueKey);
     });
     if (freshDue.length > 0) return { lead: freshDue[0], isAlarm: false };
@@ -685,7 +696,7 @@ export default function KhushaliCallerCRM() {
                   id: q.quoteNo || `sheet-${idx}`,
                   quoteNo: q.quoteNo || "",
                   createdAt: q.createdAt || "",
-                  date: q.date || "",
+                  date: (q.date && String(q.date).includes("T")) ? normalizeSheetDate(q.date) : (q.date || ""),
                   callerId: q.callerId || "",
                   callerName: q.callerName || "",
                   customerName: q.customerName || "Valued Buyer",
@@ -787,6 +798,7 @@ export default function KhushaliCallerCRM() {
     setQuotePackagingCharges("");
     setQuoteCourierCharges("");
     setLastSavedQuoteSig("");
+    setQuoteSavedMsg("");
     setQuoteModalOpen(true);
   };
 
@@ -841,6 +853,10 @@ export default function KhushaliCallerCRM() {
 
     try {
       const targetQuoteSheetUrl = loggedInCaller.sheetApiUrl || CALLER_PROFILES.piyush.sheetApiUrl;
+      if (!targetQuoteSheetUrl) {
+        setQuoteSavedMsg("⚠️ Sheet URL missing! Sirf local cache me save hua.");
+        return;
+      }
       if (targetQuoteSheetUrl) {
         await fetch(targetQuoteSheetUrl, {
           method: "POST",
@@ -867,8 +883,13 @@ export default function KhushaliCallerCRM() {
           })
         });
       }
+        setQuoteSavedMsg(`✅ Quotation ${quoteNo} Google Sheet me save ho gaya!`);
+        setTimeout(() => setQuoteSavedMsg(""), 4000);
+        setTimeout(() => { fetchSavedQuotations(); }, 1500);
+      }
     } catch (err) {
       console.warn("Google Sheet quotation save error:", err);
+      setQuoteSavedMsg("⚠️ Sheet save error: " + err.message);
     }
   };
 
@@ -1525,7 +1546,7 @@ ${numberToIndianWords(quoteSummary.totalAmount)}`,
     leads.forEach((l) => {
       const caller = l._callerId || "piyush";
       const status = l["Call_Status"] || "New";
-      const lastCall = l["Last_Call_Date"] ? String(l["Last_Call_Date"]).split("T")[0] : "";
+      const lastCall = normalizeSheetDate(l["Last_Call_Date"]);
       const callDates = getLeadCallDates(l);
 
       callDates.forEach((d) => {
@@ -1621,7 +1642,7 @@ ${numberToIndianWords(quoteSummary.totalAmount)}`,
         if (l._uniqueKey !== smartPopupLead._uniqueKey) return false;
         const st = l["Call_Status"] || "New";
         if (st === "Order Confirmed" || st === "Not Interested") return false;
-        const nd = l["Next_Call_Date"] ? String(l["Next_Call_Date"]).split("T")[0] : "";
+        const nd = normalizeSheetDate(l["Next_Call_Date"]);
         return !nd || nd <= todayDate;
       });
 
@@ -1662,8 +1683,8 @@ ${numberToIndianWords(quoteSummary.totalAmount)}`,
 
     const calculateNextFollowUp = (lead, forceSameDay = false) => {
     const currentStage = lead["Current_Stage"] || "Day 1";
-    const lastCallDate = lead["Last_Call_Date"] ? String(lead["Last_Call_Date"]).split("T")[0] : "";
-    const existingNextDate = lead["Next_Call_Date"] ? String(lead["Next_Call_Date"]).split("T")[0] : "";
+    const lastCallDate = normalizeSheetDate(lead["Last_Call_Date"]);
+    const existingNextDate = normalizeSheetDate(lead["Next_Call_Date"]);
     
     const idx = FOLLOWUP_FLOW.findIndex((f) => f.stage === currentStage);
     const currentObj = idx !== -1 ? FOLLOWUP_FLOW[idx] : FOLLOWUP_FLOW[0];
@@ -1706,8 +1727,8 @@ ${numberToIndianWords(quoteSummary.totalAmount)}`,
     setOrderAmountInput("");
     setOrderDetailsInput("");
     
-    const existingNextDate = lead["Next_Call_Date"] && lead["Next_Call_Date"] !== "CLOSED" 
-      ? String(lead["Next_Call_Date"]).split("T")[0] 
+    const existingNextDate = lead["Next_Call_Date"] && lead["Next_Call_Date"] !== "CLOSED"
+      ? (normalizeSheetDate(lead["Next_Call_Date"]) || todayDate)
       : todayDate;
     const existingNextTime = lead["Next_Call_Time"] ? String(lead["Next_Call_Time"]).trim() : "";
 
@@ -2912,9 +2933,9 @@ ${numberToIndianWords(quoteSummary.totalAmount)}`,
                   const stage = lead["Current_Stage"] || "Day 1";
                   const status = lead["Call_Status"] || "New";
                   const priority = getLeadPriority(lead);
-                  const nextDate = lead["Next_Call_Date"] ? String(lead["Next_Call_Date"]).split("T")[0] : "Today";
+                  const nextDate = normalizeSheetDate(lead["Next_Call_Date"]) || "Today";
                   const nextTime = lead["Next_Call_Time"] || "";
-                  const lastDate = lead["Last_Call_Date"] ? String(lead["Last_Call_Date"]).split("T")[0] : "—";
+                  const lastDate = normalizeSheetDate(lead["Last_Call_Date"]) || "—";
                   const phoneNum = lead["Number"] || lead["Contact Number"];
 
                   return (
@@ -3307,6 +3328,11 @@ ${numberToIndianWords(quoteSummary.totalAmount)}`,
               </div>
             </div>
 
+            {quoteSavedMsg && (
+              <div className="text-xs font-bold text-emerald-300 bg-emerald-950/60 border border-emerald-500/40 px-3 py-2 rounded-xl text-center">
+                {quoteSavedMsg}
+              </div>
+            )}
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-1">
               <a
                 href={buildWhatsAppUrl(quoteCustomerPhone, generateQuotationWhatsAppMessage())}
