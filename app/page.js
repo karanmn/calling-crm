@@ -882,7 +882,6 @@ export default function KhushaliCallerCRM() {
             totalAmount: quoteSummary.totalAmount,
           })
         });
-      }
         setQuoteSavedMsg(`✅ Quotation ${quoteNo} Google Sheet me save ho gaya!`);
         setTimeout(() => setQuoteSavedMsg(""), 4000);
         setTimeout(() => { fetchSavedQuotations(); }, 1500);
