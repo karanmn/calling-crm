@@ -192,9 +192,29 @@ const STARTER_KITS_CATALOG = [
 
 // 🧪 RAW MATERIAL SAMPLE KITS CATALOG (100ml Each)
 const SAMPLE_KITS_CATALOG = [
-  { name: "5 Samples Kit (100ml Each)", rate: 699, nextOrderOff: "₹300/- OFF on Next Order (Min ₹5,000)" },
-  { name: "10 Samples Kit (100ml Each)", rate: 1199, nextOrderOff: "₹500/- OFF on Next Order (Min ₹5,000)" },
-  { name: "All Samples Kit (100ml Each)", rate: 1499, nextOrderOff: "₹700/- OFF on Next Order (Min ₹5,000)" }
+  { name: "5 Samples Kit (100ml Each)", rate: 699, sampleLimit: 5, nextOrderOff: "₹300/- OFF on Next Order (Min ₹5,000)" },
+  { name: "10 Samples Kit (100ml Each)", rate: 1199, sampleLimit: 10, nextOrderOff: "₹500/- OFF on Next Order (Min ₹5,000)" },
+  { name: "All Samples Kit (100ml Each)", rate: 1499, sampleLimit: 0, nextOrderOff: "₹700/- OFF on Next Order (Min ₹5,000)" }
+];
+
+const SAMPLE_KIT_OPTIONS = [
+  "White Phenyl",
+  "Colour Phenyl (Rose)",
+  "Colour Phenyl (Lemon)",
+  "Black Phenyl",
+  "Toilet Cleaner",
+  "Bathroom Cleaner (R1)",
+  "Floor Cleaner (Lemon)",
+  "Floor Cleaner (Rose)",
+  "Hand Wash (Rose)",
+  "Hand Wash (Dettol)",
+  "Hand Wash (Lavender)",
+  "Dishwash (Lemon)",
+  "Fabric Wash",
+  "Glass Cleaner",
+  "Car Wash",
+  "Room Freshener (Lavender)",
+  "Room Freshener (Rose)"
 ];
 
 // 🛡️ OFFICIAL 12 OBJECTION HANDLING SCRIPTS
@@ -965,7 +985,7 @@ export default function KhushaliCallerCRM() {
       const sk = SAMPLE_KITS_CATALOG[0];
       setQuoteItems(prev => [
         ...prev,
-        { id: Date.now() + Math.random(), itemType: "SAMPLE_KIT", productName: sk.name, flavour: "", tier: "sample", qty: 1, unit: "kit", customPrice: sk.rate }
+        { id: Date.now() + Math.random(), itemType: "SAMPLE_KIT", productName: sk.name, flavour: "", selectedSamples: [], tier: "sample", qty: 1, unit: "kit", customPrice: sk.rate }
       ]);
     } else if (type === "CUSTOM") {
       setQuoteItems(prev => [
@@ -1003,7 +1023,14 @@ export default function KhushaliCallerCRM() {
           const foundSK = SAMPLE_KITS_CATALOG.find(s => s.name === patch.productName) || SAMPLE_KITS_CATALOG[0];
           updated.customPrice = foundSK.rate;
           updated.unit = "kit";
-          updated.flavour = "";
+          if (foundSK.sampleLimit === 0) {
+            updated.selectedSamples = [];
+            updated.flavour = "All 100ml Samples Included";
+          } else {
+            const trimmed = (updated.selectedSamples || []).slice(0, foundSK.sampleLimit);
+            updated.selectedSamples = trimmed;
+            updated.flavour = trimmed.join(", ");
+          }
         } else if (updated.itemType === "CUSTOM") {
           // Keep user's typed productName, unit, and customPrice intact
         } else {
@@ -1027,6 +1054,25 @@ export default function KhushaliCallerCRM() {
       }
 
       return updated;
+    }));
+  };
+
+  const toggleSampleInKit = (rowId, sampleName, maxLimit) => {
+    setQuoteItems(prev => prev.map(row => {
+      if (row.id !== rowId) return row;
+      const current = Array.isArray(row.selectedSamples) ? row.selectedSamples : [];
+      let next;
+      if (current.includes(sampleName)) {
+        next = current.filter(s => s !== sampleName);
+      } else {
+        if (maxLimit > 0 && current.length >= maxLimit) return row;
+        next = [...current, sampleName];
+      }
+      return {
+        ...row,
+        selectedSamples: next,
+        flavour: next.join(", ")
+      };
     }));
   };
 
@@ -3247,6 +3293,52 @@ ${numberToIndianWords(quoteSummary.totalAmount)}`,
                         >
                           {flavs.map(f => <option key={f} value={f}>Flavour: {f}</option>)}
                         </select>
+                      );
+                    })()}
+                    {row.itemType === "SAMPLE_KIT" && (() => {
+                      const skDef = SAMPLE_KITS_CATALOG.find(s => s.name === row.productName) || SAMPLE_KITS_CATALOG[0];
+                      if (skDef.sampleLimit === 0) {
+                        return (
+                          <div className="text-[10px] text-purple-300 bg-purple-950/40 border border-purple-500/30 rounded-lg px-2.5 py-1.5">
+                            Sabhi 100ml Raw Material Samples included hain
+                          </div>
+                        );
+                      }
+                      const chosen = Array.isArray(row.selectedSamples) ? row.selectedSamples : [];
+                      return (
+                        <div className="bg-slate-900/90 border border-purple-500/30 rounded-xl p-2 space-y-1.5">
+                          <div className="flex justify-between items-center text-[10px]">
+                            <span className="font-bold text-purple-300">
+                              Select {skDef.sampleLimit} Samples:
+                            </span>
+                            <span className={`font-mono font-bold ${chosen.length === skDef.sampleLimit ? "text-emerald-400" : "text-amber-300"}`}>
+                              {chosen.length} / {skDef.sampleLimit}
+                            </span>
+                          </div>
+                          <div className="flex flex-wrap gap-1 max-h-28 overflow-y-auto pr-0.5">
+                            {SAMPLE_KIT_OPTIONS.map((sName) => {
+                              const isPicked = chosen.includes(sName);
+                              const isLimitReached = !isPicked && chosen.length >= skDef.sampleLimit;
+                              return (
+                                <button
+                                  key={sName}
+                                  type="button"
+                                  disabled={isLimitReached}
+                                  onClick={() => toggleSampleInKit(row.id, sName, skDef.sampleLimit)}
+                                  className={`px-2 py-0.5 rounded-md text-[10px] font-semibold border transition ${
+                                    isPicked
+                                      ? "bg-purple-500 text-white border-purple-400"
+                                      : isLimitReached
+                                      ? "bg-slate-950 text-slate-600 border-slate-800 cursor-not-allowed"
+                                      : "bg-slate-950 text-slate-300 border-slate-700 hover:border-purple-400"
+                                  }`}
+                                >
+                                  {isPicked ? "✓ " : "+ "}{sName}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
                       );
                     })()}
                   </div>
