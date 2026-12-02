@@ -461,6 +461,14 @@ export default function KhushaliCallerCRM() {
   const [quoteSearchQuery, setQuoteSearchQuery] = useState("");
   const [lastSavedQuoteSig, setLastSavedQuoteSig] = useState("");
   const [quoteSavedMsg, setQuoteSavedMsg] = useState("");
+  const [taxInvoiceModalQuote, setTaxInvoiceModalQuote] = useState(null);
+  const [taxInvoiceNumber, setTaxInvoiceNumber] = useState("");
+  const [taxInvoiceDate, setTaxInvoiceDate] = useState(todayDate);
+  const [taxInvoiceDiscount, setTaxInvoiceDiscount] = useState("");
+  const [taxInvoiceCashback, setTaxInvoiceCashback] = useState("");
+  const [taxInvoicePaymentMode, setTaxInvoicePaymentMode] = useState("Cash / UPI");
+  const [taxInvoiceTaxMode, setTaxInvoiceTaxMode] = useState("AUTO");
+  const [downloadingTaxPdf, setDownloadingTaxPdf] = useState(false);
   const [quoteItems, setQuoteItems] = useState([
     { id: 1, itemType: "CHEMICAL", productName: PRODUCT_CATALOG[3].name, flavour: PRODUCT_CATALOG[3].flavours[0], tier: "tier25", qty: 25, unit: "kg", customPrice: 120 },
     { id: 2, itemType: "CHEMICAL", productName: PRODUCT_CATALOG[0].name, flavour: PRODUCT_CATALOG[0].flavours[0], tier: "tier25", qty: 25, unit: "kg", customPrice: 250 }
@@ -968,6 +976,343 @@ export default function KhushaliCallerCRM() {
     }
   };
 
+  const handleOpenTaxInvoiceModal = (q) => {
+    setTaxInvoiceModalQuote(q);
+    setTaxInvoiceNumber(String(Math.floor(100 + Math.random() * 900)));
+    setTaxInvoiceDate(todayDate);
+    setTaxInvoiceDiscount("");
+    setTaxInvoiceCashback("");
+    setTaxInvoicePaymentMode("Cash / UPI");
+    setTaxInvoiceTaxMode(q.taxMode || "AUTO");
+  };
+
+  const taxInvoiceSummary = useMemo(() => {
+    if (!taxInvoiceModalQuote) {
+      return {
+        rows: [], itemsSubtotal: 0, packagingCharges: 0, courierCharges: 0,
+        grossTotal: 0, discount: 0, cashback: 0, netPayable: 0, gstIncluded: 0, taxableBase: 0, earnedPoints: 0
+      };
+    }
+    const items = Array.isArray(taxInvoiceModalQuote.items) ? taxInvoiceModalQuote.items : [];
+    let itemsSubtotal = 0;
+    const rows = items.map((it) => {
+      const qty = Number(it.qty) || 0;
+      const price = Number(it.price ?? it.customPrice) || 0;
+      const lineTotal = Number(it.lineTotal) || Math.round(qty * price);
+      itemsSubtotal += lineTotal;
+      return { ...it, qty, price, lineTotal };
+    });
+    if (rows.length === 0 && Number(taxInvoiceModalQuote.totalAmount) > 0) {
+      itemsSubtotal = Math.max(0, Number(taxInvoiceModalQuote.totalAmount) - (Number(taxInvoiceModalQuote.packagingCharges) || 0) - (Number(taxInvoiceModalQuote.courierCharges) || 0));
+    }
+    const packagingCharges = Number(taxInvoiceModalQuote.packagingCharges) || 0;
+    const courierCharges = Number(taxInvoiceModalQuote.courierCharges) || 0;
+    const grossTotal = itemsSubtotal + packagingCharges + courierCharges;
+    const discount = Math.max(0, Math.round(Number(taxInvoiceDiscount) || 0));
+    const cashback = Math.max(0, Math.round(Number(taxInvoiceCashback) || 0));
+    const netPayable = Math.max(0, grossTotal - discount - cashback);
+    const gstIncluded = Math.round((netPayable * 18) / 118);
+    const taxableBase = netPayable - gstIncluded;
+    const earnedPoints = Math.floor(netPayable * 0.01);
+    return {
+      rows, itemsSubtotal, packagingCharges, courierCharges,
+      grossTotal, discount, cashback, netPayable, gstIncluded, taxableBase, earnedPoints
+    };
+  }, [taxInvoiceModalQuote, taxInvoiceDiscount, taxInvoiceCashback]);
+
+  const handleDownloadTaxInvoicePDF = async () => {
+    if (!taxInvoiceModalQuote) return;
+    if (!String(taxInvoiceNumber || "").trim()) {
+      alert("Kripya Tax Invoice Number enter karein!");
+      return;
+    }
+    setDownloadingTaxPdf(true);
+    const invNo = String(taxInvoiceNumber).trim();
+    const dParts = (taxInvoiceDate || todayDate).split("-");
+    const dateStr = dParts.length === 3 ? `${dParts[2]}-${dParts[1]}-${dParts[0]}` : taxInvoiceDate;
+    const addr = taxInvoiceModalQuote.customerAddress || "India";
+    const autoIsRajasthan = /rajasthan|jaipur|chaksu|sikar|kota|jodhpur|udaipur|ajmer|alwar|bikaner|bhilwara|bharatpur|nagaur|jhunjhunu|tonk|pali|churu|barmer|jaisalmer|hanumangarh|ganganagar|bundi|baran|jhalawar|dausa|karauli|sawai|dholpur|chittorgarh|banswara|dungarpur|pratapgarh|sirohi|jalore|rajsamand|beawar|kishangarh|bhiwadi|neem ka thana|didwana|ratangarh|niwai|\brj\b|\b08\b/i.test(addr);
+    const isRajasthan = taxInvoiceTaxMode === "AUTO" ? autoIsRajasthan : taxInvoiceTaxMode === "INTRA_RJ";
+    const fmt = (n) => Number(n || 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    const halfGst = taxInvoiceSummary.gstIncluded / 2;
+    const safeName = (taxInvoiceModalQuote.customerName || "Buyer").replace(/[^a-zA-Z0-9_-]/g, "_");
+    const totalQty = taxInvoiceSummary.rows.reduce((s, r) => s + (Number(r.qty) || 0), 0);
+
+    const upiId = "khushalichemical@idfcbank";
+    const upiAmount = Number(taxInvoiceSummary.netPayable || 0).toFixed(2);
+    const upiUrl = `upi://pay?pa=${encodeURIComponent(upiId)}&pn=${encodeURIComponent("M/S KHUSHALI CHEMICAL")}&am=${upiAmount}&cu=INR&tn=${encodeURIComponent("Tax Invoice " + invNo)}`;
+
+    const loadScript = (src) =>
+      new Promise((resolve, reject) => {
+        if (document.querySelector(`script[src="${src}"]`)) return resolve();
+        const s = document.createElement("script");
+        s.src = src;
+        s.onload = resolve;
+        s.onerror = reject;
+        document.head.appendChild(s);
+      });
+
+    try {
+      await loadScript("https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js");
+      await loadScript("https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.8.2/jspdf.plugin.autotable.min.js");
+      let qrDataUrl = "";
+      try {
+        await loadScript("https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js");
+        if (window.QRCode) {
+          const tmpDiv = document.createElement("div");
+          tmpDiv.style.position = "fixed";
+          tmpDiv.style.left = "-9999px";
+          document.body.appendChild(tmpDiv);
+          new window.QRCode(tmpDiv, {
+            text: upiUrl,
+            width: 240,
+            height: 240,
+            colorDark: "#000000",
+            colorLight: "#ffffff",
+            correctLevel: window.QRCode.CorrectLevel ? window.QRCode.CorrectLevel.M : 0
+          });
+          const qrCanvas = tmpDiv.querySelector("canvas");
+          if (qrCanvas) {
+            qrDataUrl = qrCanvas.toDataURL("image/png");
+          } else {
+            const qrImg = tmpDiv.querySelector("img");
+            if (qrImg && qrImg.src) qrDataUrl = qrImg.src;
+          }
+          document.body.removeChild(tmpDiv);
+        }
+      } catch (qrErr) {}
+
+      if (!qrDataUrl) {
+        try {
+          const qrRes = await fetch(`https://api.qrserver.com/v1/create-qr-code/?size=240x240&margin=4&data=${encodeURIComponent(upiUrl)}`);
+          if (qrRes.ok) {
+            const blob = await qrRes.blob();
+            qrDataUrl = await new Promise((resolve) => {
+              const reader = new FileReader();
+              reader.onloadend = () => resolve(reader.result || "");
+              reader.readAsDataURL(blob);
+            });
+          }
+        } catch (fallbackErr) {}
+      }
+
+      const { jsPDF } = window.jspdf;
+      const doc = new jsPDF({ orientation: "portrait", unit: "mm", format: "a4" });
+      const pageW = doc.internal.pageSize.getWidth();
+      const margin = 10;
+      const contentW = pageW - margin * 2;
+      let y = 12;
+
+      doc.setFont("helvetica", "bold");
+      doc.setFontSize(13);
+      doc.setTextColor(15, 23, 42);
+      doc.text("Tax Invoice", pageW / 2, y, { align: "center" });
+      y += 4;
+
+      const idLabel = taxInvoiceModalQuote.idNumber
+        ? `\n${taxInvoiceModalQuote.idType === "AADHAR" ? "Aadhar No." : "GSTIN"}: ${taxInvoiceModalQuote.idNumber}`
+        : "";
+      const phoneLabel = taxInvoiceModalQuote.customerPhone ? `\nContact No.: ${taxInvoiceModalQuote.customerPhone}` : "";
+
+      doc.autoTable({
+        startY: y,
+        margin: { left: margin, right: margin },
+        theme: "grid",
+        styles: { font: "helvetica", fontSize: 8.5, textColor: [15, 23, 42], lineColor: [51, 65, 85], lineWidth: 0.25, cellPadding: 2.5 },
+        body: [
+          [
+            {
+              content: "KHUSHALI CHEMICAL\nPhone no.: 9216273399 / 8905878950\nEmail: khushalichemical@gmail.com\nGSTIN: 08PBDPS5444B1ZD\nState: 08-Rajasthan",
+              rowSpan: 2,
+              styles: { fontStyle: "bold", valign: "top", cellWidth: contentW * 0.58 }
+            },
+            {
+              content: `Invoice No.\n${invNo}`,
+              styles: { valign: "top", cellWidth: contentW * 0.21, fontStyle: "bold" }
+            },
+            {
+              content: `Date\n${dateStr}`,
+              styles: { valign: "top", cellWidth: contentW * 0.21, fontStyle: "bold" }
+            }
+          ],
+          [
+            {
+              content: `Payment Mode\n${taxInvoicePaymentMode}`,
+              styles: { valign: "top" }
+            },
+            {
+              content: `GST Mode\n${isRajasthan ? "CGST+SGST (9+9%)" : "IGST (18%)"}`,
+              styles: { valign: "top" }
+            }
+          ],
+          [
+            {
+              content: `Bill To:\n${taxInvoiceModalQuote.customerName || "Valued Buyer"}\nAddress: ${addr}${idLabel}${phoneLabel}`,
+              colSpan: 3,
+              styles: { fontStyle: "bold" }
+            }
+          ]
+        ]
+      });
+
+      y = doc.lastAutoTable.finalY;
+
+      const itemsTaxableTotal = taxInvoiceSummary.itemsSubtotal / 1.18;
+      const itemsGstTotal = taxInvoiceSummary.itemsSubtotal - itemsTaxableTotal;
+
+      const itemBody = taxInvoiceSummary.rows.length > 0
+        ? taxInvoiceSummary.rows.map((r, idx) => {
+            const flavLabel = r.flavour && !String(r.flavour).startsWith("Standard") ? ` (${r.flavour})` : "";
+            const baseUnitPrice = r.price / 1.18;
+            const rowTaxable = r.lineTotal / 1.18;
+            const rowGst = r.lineTotal - rowTaxable;
+            return [
+              String(idx + 1),
+              `${r.productName}${flavLabel}`,
+              String(r.qty),
+              r.unit === "kg" ? "Kg" : r.unit === "kit" ? "Kit" : r.unit === "ltr" ? "Ltr" : r.unit === "pac" ? "Pac" : "Pcs",
+              `Rs. ${fmt(baseUnitPrice)}`,
+              `Rs. ${fmt(rowGst)} (18%)`,
+              `Rs. ${fmt(rowTaxable)}`
+            ];
+          })
+        : [["1", taxInvoiceModalQuote.itemsSummary || "Chemical Order", "1", "Lot", `Rs. ${fmt(itemsTaxableTotal)}`, `Rs. ${fmt(itemsGstTotal)} (18%)`, `Rs. ${fmt(itemsTaxableTotal)}`]];
+
+      itemBody.push([
+        { content: "Items Total (Before Tax)", colSpan: 2, styles: { fontStyle: "bold" } },
+        { content: String(totalQty || 1), styles: { fontStyle: "bold", halign: "right" } },
+        "",
+        "",
+        { content: `Rs. ${fmt(itemsGstTotal)}`, styles: { fontStyle: "bold", halign: "right" } },
+        { content: `Rs. ${fmt(itemsTaxableTotal)}`, styles: { fontStyle: "bold", halign: "right" } }
+      ]);
+
+      doc.autoTable({
+        startY: y,
+        margin: { left: margin, right: margin },
+        theme: "grid",
+        headStyles: { fillColor: [241, 245, 249], textColor: [15, 23, 42], fontStyle: "bold", fontSize: 8, lineColor: [51, 65, 85], lineWidth: 0.25 },
+        styles: { font: "helvetica", fontSize: 8, textColor: [15, 23, 42], lineColor: [51, 65, 85], lineWidth: 0.25, cellPadding: 2 },
+        columnStyles: {
+          0: { halign: "center", cellWidth: 9 },
+          1: { halign: "left", cellWidth: contentW - 103 },
+          2: { halign: "right", cellWidth: 14 },
+          3: { halign: "center", cellWidth: 12 },
+          4: { halign: "right", cellWidth: 22 },
+          5: { halign: "right", cellWidth: 24 },
+          6: { halign: "right", cellWidth: 22 }
+        },
+        head: [["#", "Item Name", "Qty", "Unit", "Price/Unit", "GST (18%)", "Amount"]],
+        body: itemBody
+      });
+
+      y = doc.lastAutoTable.finalY;
+
+      const amtLines = [`Items Sub Total: Rs. ${fmt(taxInvoiceSummary.itemsSubtotal)}`];
+      if (taxInvoiceSummary.packagingCharges > 0) amtLines.push(`Packaging Charges: + Rs. ${fmt(taxInvoiceSummary.packagingCharges)}`);
+      if (taxInvoiceSummary.courierCharges > 0) amtLines.push(`Courier Charges: + Rs. ${fmt(taxInvoiceSummary.courierCharges)}`);
+      if (taxInvoiceSummary.discount > 0) amtLines.push(`Discount: - Rs. ${fmt(taxInvoiceSummary.discount)}`);
+      if (taxInvoiceSummary.cashback > 0) amtLines.push(`Cashback Points Redeemed: - Rs. ${fmt(taxInvoiceSummary.cashback)}`);
+      amtLines.push(`Taxable Value: Rs. ${fmt(taxInvoiceSummary.taxableBase)}`);
+      if (isRajasthan) {
+        amtLines.push(`CGST (9%): Rs. ${fmt(halfGst)}`);
+        amtLines.push(`SGST (9%): Rs. ${fmt(halfGst)}`);
+      } else {
+        amtLines.push(`IGST (18%): Rs. ${fmt(taxInvoiceSummary.gstIncluded)}`);
+      }
+      amtLines.push(`Grand Total Payable: Rs. ${fmt(taxInvoiceSummary.netPayable)}`);
+
+      doc.autoTable({
+        startY: y,
+        margin: { left: margin, right: margin },
+        theme: "grid",
+        styles: { font: "helvetica", fontSize: 8.5, textColor: [15, 23, 42], lineColor: [51, 65, 85], lineWidth: 0.25, cellPadding: 2.5 },
+        body: [
+          [
+            {
+              content: `Invoice Amount In Words:\n${numberToIndianWords(taxInvoiceSummary.netPayable)}\n\nRef Quotation: ${taxInvoiceModalQuote.quoteNo || "—"} | Cashback Earned: ${taxInvoiceSummary.earnedPoints} pts`,
+              styles: { cellWidth: contentW * 0.50, fontStyle: "bold", valign: "top" }
+            },
+            {
+              content: amtLines.join("\n"),
+              styles: { cellWidth: contentW * 0.50, halign: "right", fontStyle: "bold", valign: "top" }
+            }
+          ]
+        ]
+      });
+
+      y = doc.lastAutoTable.finalY;
+
+      const gstRow = isRajasthan
+        ? [`Rs. ${fmt(taxInvoiceSummary.taxableBase)}`, "-", "-", "9.0%", `Rs. ${fmt(halfGst)}`, "9.0%", `Rs. ${fmt(halfGst)}`, `Rs. ${fmt(taxInvoiceSummary.gstIncluded)}`]
+        : [`Rs. ${fmt(taxInvoiceSummary.taxableBase)}`, "18.0%", `Rs. ${fmt(taxInvoiceSummary.gstIncluded)}`, "-", "-", "-", "-", `Rs. ${fmt(taxInvoiceSummary.gstIncluded)}`];
+
+      doc.autoTable({
+        startY: y,
+        margin: { left: margin, right: margin },
+        theme: "grid",
+        headStyles: { fillColor: [241, 245, 249], textColor: [15, 23, 42], fontStyle: "bold", fontSize: 7.5, halign: "center", lineColor: [51, 65, 85], lineWidth: 0.25 },
+        styles: { font: "helvetica", fontSize: 7.5, textColor: [15, 23, 42], lineColor: [51, 65, 85], lineWidth: 0.25, cellPadding: 1.8, halign: "right" },
+        head: [["Taxable Amt", "IGST %", "IGST Amt", "CGST %", "CGST Amt", "SGST %", "SGST Amt", "Total Tax"]],
+        body: [gstRow]
+      });
+
+      y = doc.lastAutoTable.finalY;
+
+      doc.autoTable({
+        startY: y,
+        margin: { left: margin, right: margin },
+        theme: "grid",
+        styles: { font: "helvetica", fontSize: 8, textColor: [15, 23, 42], lineColor: [51, 65, 85], lineWidth: 0.25, cellPadding: 2.5 },
+        body: [
+          [
+            {
+              content: "Bank Details:\nName: M/S KHUSHALI CHEMICAL\nBank Name: IDFC FIRST\nBranch: JAIPUR - JOHARI BAZAR BRANCH\nAccount No.: 79610970195\nIFSC: IDFB0043415\nSWIFT Code: IDFBINBBMUM\nUPI ID: khushalichemical@idfcbank",
+              styles: { cellWidth: contentW * 0.42, valign: "top" }
+            },
+            {
+              content: "Terms and conditions:\nThank you for doing business with us.\nAll rates are inclusive of 18% GST.",
+              styles: { cellWidth: contentW * 0.32, valign: "top" }
+            },
+            {
+              content: "For: KHUSHALI CHEMICAL\n\n\nAuthorized Signatory",
+              styles: { cellWidth: contentW * 0.26, halign: "center", valign: "bottom", fontStyle: "bold" }
+            }
+          ]
+        ]
+      });
+
+      y = doc.lastAutoTable.finalY + 4;
+      if (qrDataUrl) {
+        const qrBoxH = 32;
+        doc.setDrawColor(51, 65, 85);
+        doc.setLineWidth(0.25);
+        doc.rect(margin, y, contentW, qrBoxH);
+
+        doc.addImage(qrDataUrl, "PNG", margin + 3, y + 2, 28, 28);
+        doc.link(margin + 3, y + 2, 28, 28, { url: upiUrl });
+
+        doc.setFont("helvetica", "bold");
+        doc.setFontSize(10);
+        doc.setTextColor(15, 23, 42);
+        doc.text(`Scan & Pay Rs. ${fmt(taxInvoiceSummary.netPayable)} via UPI`, margin + 35, y + 9);
+
+        doc.setFont("helvetica", "normal");
+        doc.setFontSize(8.5);
+        doc.setTextColor(51, 65, 85);
+        doc.text(`UPI ID: ${upiId}`, margin + 35, y + 15);
+        doc.text(`Payee: M/S KHUSHALI CHEMICAL (IDFC FIRST)`, margin + 35, y + 20);
+        doc.text(`Supported Apps: GPay, PhonePe, Paytm, BHIM & all UPI apps`, margin + 35, y + 25);
+      }
+
+      doc.save(`Tax_Invoice_${invNo}_${safeName}_${dateStr}.pdf`);
+    } catch (err) {
+      alert("PDF generate karne me error aaya: " + err.message);
+    } finally {
+      setDownloadingTaxPdf(false);
+    }
+  };
+
   const addQuoteRow = (type = "CHEMICAL") => {
     if (type === "BOTTLE") {
       const b = BOTTLE_CATALOG[0];
@@ -1257,7 +1602,7 @@ export default function KhushaliCallerCRM() {
         body: [
           [
             {
-              content: "KHUSHALI CHEMICAL\nPhone no.: 9216273399 / 8905878950\nEmail: Rohitsambhawani@gmail.com\nGSTIN: 08PBDPS5444B1ZD\nState: 08-Rajasthan",
+              content: "KHUSHALI CHEMICAL\nPhone no.: 9216273399 / 8905878950\nEmail: khushalichemical@gmail.com\nGSTIN: 08PBDPS5444B1ZD\nState: 08-Rajasthan",
               rowSpan: 2,
               styles: { fontStyle: "bold", valign: "top", cellWidth: contentW * 0.58 }
             },
@@ -1337,7 +1682,7 @@ Contact No.: ${quoteCustomerPhone}` : ""}`,
           5: { halign: "right", cellWidth: 24 },
           6: { halign: "right", cellWidth: 22 }
         },
-        head: [["#", "Item Name", "Qty", "Unit", "Price/Unit", "GST (18%)", "Amount"]],
+        head: [["#", "Item Name", "Qty", "Unit", "Price/Unit", "GST (18%)", "Amount (Excl. Tax)"]],
         body: itemBody
       });
 
@@ -1464,7 +1809,7 @@ ${numberToIndianWords(quoteSummary.totalAmount)}`,
         <h3 style="text-align:center;margin:0 0 8px 0;">Performa Invoice</h3>
         <table>
           <tr>
-            <td style="width:58%;"><b>KHUSHALI CHEMICAL</b><br/>Phone: 9216273399 / 8905878950<br/>Email: Rohitsambhawani@gmail.com<br/>GSTIN: 08PBDPS5444B1ZD | State: 08-Rajasthan</td>
+            <td style="width:58%;"><b>KHUSHALI CHEMICAL</b><br/>Phone: 9216273399 / 8905878950<br/>Email: khushalichemical@gmail.com<br/>GSTIN: 08PBDPS5444B1ZD | State: 08-Rajasthan</td>
             <td style="width:21%;">Quotation No.<br/><b>${quoteNo}</b></td>
             <td style="width:21%;">Date<br/><b>${dateStr}</b></td>
           </tr>
@@ -2819,6 +3164,14 @@ ${numberToIndianWords(quoteSummary.totalAmount)}`,
                             ₹{Number(q.totalAmount || 0).toLocaleString("en-IN")}
                           </td>
                           <td className="p-3 text-right whitespace-nowrap space-x-1.5">
+                            <button
+                              type="button"
+                              onClick={() => handleOpenTaxInvoiceModal(q)}
+                              className="px-2.5 py-1 rounded-lg bg-emerald-500/20 hover:bg-emerald-500 text-emerald-300 hover:text-slate-950 border border-emerald-500/40 text-[11px] font-black transition"
+                              title="Confirm Order & Generate Tax Invoice PDF"
+                            >
+                              ✅ Confirm Order
+                            </button>
                             <button
                               type="button"
                               onClick={() => handleLoadSavedQuote(q)}
@@ -4514,6 +4867,163 @@ ${numberToIndianWords(quoteSummary.totalAmount)}`,
                 {saving ? "Updating Sheet & Contacts..." : "Save Updated Details"}
               </button>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* 🧾 ADMIN TAX INVOICE GENERATOR MODAL (FROM CONFIRMED QUOTATION) */}
+      {taxInvoiceModalQuote && (
+        <div className="fixed inset-0 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 z-[65] animate-fade-in">
+          <div className="bg-slate-900 border border-emerald-500/40 rounded-3xl max-w-2xl w-full p-6 relative shadow-2xl space-y-4 max-h-[92vh] overflow-y-auto">
+            <button onClick={() => setTaxInvoiceModalQuote(null)} className="absolute top-4 right-4 text-slate-400 hover:text-white">
+              <X className="w-5 h-5" />
+            </button>
+
+            <div className="border-b border-slate-800 pb-3">
+              <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-400 flex items-center gap-1">
+                <CheckCircle2 className="w-3.5 h-3.5" /> Confirm Order & Generate Tax Invoice
+              </span>
+              <h3 className="text-xl font-black text-white mt-0.5">
+                {taxInvoiceModalQuote.customerName}
+              </h3>
+              <p className="text-xs text-slate-400 mt-0.5">
+                Ref Quotation: <span className="text-cyan-400 font-mono">{taxInvoiceModalQuote.quoteNo}</span> • {taxInvoiceModalQuote.customerAddress || "India"}
+              </p>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div>
+                <label className="text-xs font-semibold text-slate-300 block mb-1">Tax Invoice No. *</label>
+                <input
+                  type="text"
+                  required
+                  placeholder="e.g. 126"
+                  value={taxInvoiceNumber}
+                  onChange={(e) => setTaxInvoiceNumber(e.target.value)}
+                  className="w-full bg-slate-950 border border-emerald-500/50 rounded-xl px-3 py-2 text-sm text-emerald-300 font-mono font-bold focus:outline-none focus:border-emerald-400"
+                />
+              </div>
+              <div>
+                <label className="text-xs font-semibold text-slate-300 block mb-1">Invoice Date *</label>
+                <input
+                  type="date"
+                  value={taxInvoiceDate}
+                  onChange={(e) => setTaxInvoiceDate(e.target.value)}
+                  className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-xs text-white font-mono focus:outline-none focus:border-emerald-500"
+                />
+              </div>
+              <div>
+                <label className="text-xs font-semibold text-slate-300 block mb-1">Payment Mode</label>
+                <select
+                  value={taxInvoicePaymentMode}
+                  onChange={(e) => setTaxInvoicePaymentMode(e.target.value)}
+                  className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-emerald-500"
+                >
+                  <option value="Cash / UPI">Cash / UPI</option>
+                  <option value="Bank Transfer (NEFT/IMPS)">Bank Transfer (NEFT/IMPS)</option>
+                  <option value="Credit">Credit</option>
+                </select>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div>
+                <label className="text-xs font-semibold text-amber-300 block mb-1">Discount (₹)</label>
+                <input
+                  type="number"
+                  min="0"
+                  placeholder="0"
+                  value={taxInvoiceDiscount}
+                  onChange={(e) => setTaxInvoiceDiscount(e.target.value)}
+                  className="w-full bg-slate-950 border border-amber-500/40 rounded-xl px-3 py-2 text-sm text-amber-300 font-mono font-bold focus:outline-none focus:border-amber-400"
+                />
+              </div>
+              <div>
+                <label className="text-xs font-semibold text-cyan-300 block mb-1">Cashback Points Redeemed (₹)</label>
+                <input
+                  type="number"
+                  min="0"
+                  placeholder="0"
+                  value={taxInvoiceCashback}
+                  onChange={(e) => setTaxInvoiceCashback(e.target.value)}
+                  className="w-full bg-slate-950 border border-cyan-500/40 rounded-xl px-3 py-2 text-sm text-cyan-300 font-mono font-bold focus:outline-none focus:border-cyan-400"
+                />
+              </div>
+              <div>
+                <label className="text-xs font-semibold text-slate-300 block mb-1">GST Type</label>
+                <select
+                  value={taxInvoiceTaxMode}
+                  onChange={(e) => setTaxInvoiceTaxMode(e.target.value)}
+                  className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-emerald-500"
+                >
+                  <option value="AUTO">Auto (By Address)</option>
+                  <option value="INTRA_RJ">Rajasthan (CGST 9% + SGST 9%)</option>
+                  <option value="INTER_IGST">Out of Rajasthan (IGST 18%)</option>
+                </select>
+              </div>
+            </div>
+
+            <div className="bg-slate-950 border border-slate-800 rounded-2xl p-4 space-y-1.5 text-xs">
+              <div className="text-[11px] text-slate-400 pb-1.5 border-b border-slate-800/80">
+                <b>Items:</b> {taxInvoiceModalQuote.itemsSummary || "—"}
+              </div>
+              <div className="flex justify-between text-slate-300 pt-1">
+                <span>Items + Packaging + Courier (Gross):</span>
+                <span className="font-mono">₹{taxInvoiceSummary.grossTotal.toLocaleString("en-IN")}</span>
+              </div>
+              {taxInvoiceSummary.discount > 0 && (
+                <div className="flex justify-between text-amber-300">
+                  <span>Less: Discount</span>
+                  <span className="font-mono">- ₹{taxInvoiceSummary.discount.toLocaleString("en-IN")}</span>
+                </div>
+              )}
+              {taxInvoiceSummary.cashback > 0 && (
+                <div className="flex justify-between text-cyan-300">
+                  <span>Less: Cashback Points Redeemed</span>
+                  <span className="font-mono">- ₹{taxInvoiceSummary.cashback.toLocaleString("en-IN")}</span>
+                </div>
+              )}
+              <div className="flex justify-between text-slate-400">
+                <span>Taxable Value (Excl. 18% GST):</span>
+                <span className="font-mono">₹{taxInvoiceSummary.taxableBase.toLocaleString("en-IN")}</span>
+              </div>
+              <div className="flex justify-between text-slate-400">
+                <span>18% GST Included:</span>
+                <span className="font-mono">₹{taxInvoiceSummary.gstIncluded.toLocaleString("en-IN")}</span>
+              </div>
+              <div className="pt-2 border-t border-slate-800 flex justify-between items-baseline text-sm font-bold text-white">
+                <span>Net Tax Invoice Payable:</span>
+                <span className="text-xl font-black text-emerald-400 font-mono">
+                  ₹{taxInvoiceSummary.netPayable.toLocaleString("en-IN")}
+                </span>
+              </div>
+              <div className="text-[11px] text-emerald-400/90 text-right">
+                New Cashback Earned (1%): <b>{taxInvoiceSummary.earnedPoints} pts</b>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+              <button
+                type="button"
+                disabled={downloadingTaxPdf}
+                onClick={handleDownloadTaxInvoicePDF}
+                className="py-3 px-4 bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black rounded-xl shadow-lg shadow-emerald-500/20 transition flex items-center justify-center gap-2 text-xs"
+              >
+                <Download className="w-4 h-4" />
+                {downloadingTaxPdf ? "Generating Tax Invoice..." : "Download Tax Invoice PDF"}
+              </button>
+              <a
+                href={buildWhatsAppUrl(
+                  taxInvoiceModalQuote.customerPhone,
+                  `नमस्ते ${taxInvoiceModalQuote.customerName} जी! 🙏\n*KHUSHALI CHEMICALS - TAX INVOICE #${taxInvoiceNumber}*\n📅 Date: ${taxInvoiceDate}\n📦 Items: ${taxInvoiceModalQuote.itemsSummary}\n${taxInvoiceSummary.discount > 0 ? `🏷️ Discount: -₹${taxInvoiceSummary.discount}\n` : ""}${taxInvoiceSummary.cashback > 0 ? `🎁 Cashback Redeemed: -₹${taxInvoiceSummary.cashback}\n` : ""}💰 *Total Payable (18% GST Incl.): ₹${taxInvoiceSummary.netPayable.toLocaleString("en-IN")}*\n⭐ New Cashback Earned: ${taxInvoiceSummary.earnedPoints} pts\n\nUPI ID: khushalichemical@idfcbank\nThank you for your order! 🌿`
+                )}
+                target="_blank"
+                rel="noreferrer"
+                className="py-3 px-4 bg-teal-950 hover:bg-teal-900 text-teal-300 font-bold rounded-xl border border-teal-700 transition flex items-center justify-center gap-2 text-xs"
+              >
+                <Send className="w-4 h-4" /> Send Invoice Summary on WhatsApp
+              </a>
+            </div>
           </div>
         </div>
       )}
