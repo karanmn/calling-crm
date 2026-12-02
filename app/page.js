@@ -190,6 +190,13 @@ const STARTER_KITS_CATALOG = [
   { name: "Phenyl Starter Kit (3 Flavours)", kitRate: 3799, withStickersRate: 3799, hasStickersOption: false }
 ];
 
+// 🧪 RAW MATERIAL SAMPLE KITS CATALOG (100ml Each)
+const SAMPLE_KITS_CATALOG = [
+  { name: "5 Samples Kit (100ml Each)", rate: 699, nextOrderOff: "₹300/- OFF on Next Order (Min ₹5,000)" },
+  { name: "10 Samples Kit (100ml Each)", rate: 1199, nextOrderOff: "₹500/- OFF on Next Order (Min ₹5,000)" },
+  { name: "All Samples Kit (100ml Each)", rate: 1499, nextOrderOff: "₹700/- OFF on Next Order (Min ₹5,000)" }
+];
+
 // 🛡️ OFFICIAL 12 OBJECTION HANDLING SCRIPTS
 const OBJECTION_SCRIPTS = [
   {
@@ -954,6 +961,17 @@ export default function KhushaliCallerCRM() {
         ...prev,
         { id: Date.now() + Math.random(), itemType: "KIT", productName: k.name, flavour: "Kit Only", tier: "kitOnly", qty: 1, unit: "kit", customPrice: k.kitRate }
       ]);
+    } else if (type === "SAMPLE_KIT") {
+      const sk = SAMPLE_KITS_CATALOG[0];
+      setQuoteItems(prev => [
+        ...prev,
+        { id: Date.now() + Math.random(), itemType: "SAMPLE_KIT", productName: sk.name, flavour: "", tier: "sample", qty: 1, unit: "kit", customPrice: sk.rate }
+      ]);
+    } else if (type === "CUSTOM") {
+      setQuoteItems(prev => [
+        ...prev,
+        { id: Date.now() + Math.random(), itemType: "CUSTOM", productName: "", flavour: "", tier: "custom", qty: 1, unit: "pcs", customPrice: 0 }
+      ]);
     } else {
       const p = PRODUCT_CATALOG[0];
       setQuoteItems(prev => [
@@ -981,6 +999,13 @@ export default function KhushaliCallerCRM() {
           updated.unit = "kit";
           updated.flavour = useStickers ? "With Stickers" : "Kit Only";
           if (!foundK.hasStickersOption) updated.tier = "kitOnly";
+        } else if (updated.itemType === "SAMPLE_KIT") {
+          const foundSK = SAMPLE_KITS_CATALOG.find(s => s.name === patch.productName) || SAMPLE_KITS_CATALOG[0];
+          updated.customPrice = foundSK.rate;
+          updated.unit = "kit";
+          updated.flavour = "";
+        } else if (updated.itemType === "CUSTOM") {
+          // Keep user's typed productName, unit, and customPrice intact
         } else {
           const foundP = PRODUCT_CATALOG.find(p => p.name === patch.productName) || PRODUCT_CATALOG[0];
           updated.customPrice = foundP.rates[updated.tier] || foundP.rates.tier25;
@@ -1235,7 +1260,7 @@ Contact No.: ${quoteCustomerPhone}` : ""}`,
           String(idx + 1),
           `${r.productName}${flavLabel}`,
           String(r.qty),
-          r.unit === "kg" ? "Kg" : r.unit === "kit" ? "Kit" : "Pcs",
+          r.unit === "kg" ? "Kg" : r.unit === "kit" ? "Kit" : r.unit === "ltr" ? "Ltr" : r.unit === "pac" ? "Pac" : "Pcs",
           `Rs. ${fmt(baseUnitPrice)}`,
           `Rs. ${fmt(rowGst)} (18%)`,
           `Rs. ${fmt(r.lineTotal)}`
@@ -3160,6 +3185,20 @@ ${numberToIndianWords(quoteSummary.totalAmount)}`,
                 >
                   + Add Starter Kit
                 </button>
+                <button
+                  type="button"
+                  onClick={() => addQuoteRow("SAMPLE_KIT")}
+                  className="px-3 py-1.5 rounded-xl bg-purple-500/20 hover:bg-purple-500/30 border border-purple-500/40 text-purple-300 text-xs font-bold"
+                >
+                  + Add Sample Kit
+                </button>
+                <button
+                  type="button"
+                  onClick={() => addQuoteRow("CUSTOM")}
+                  className="px-3 py-1.5 rounded-xl bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/40 text-rose-300 text-xs font-bold"
+                >
+                  + Add Custom Item
+                </button>
               </div>
               <span className="text-[11px] text-cyan-400">Tip: Price box me rate direct change kar sakte hain</span>
             </div>
@@ -3169,18 +3208,32 @@ ${numberToIndianWords(quoteSummary.totalAmount)}`,
                 <div key={row.id} className="bg-slate-950 border border-slate-800 rounded-2xl p-3 grid grid-cols-1 sm:grid-cols-12 gap-2 items-center text-xs">
                   <div className="sm:col-span-5 space-y-1.5">
                     <div>
-                      <label className="block text-[9px] text-slate-500 mb-0.5">Select Item</label>
-                      <select
-                        value={row.productName}
-                        onChange={(e) => updateQuoteRow(row.id, { productName: e.target.value })}
-                        className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-2 text-white text-xs"
-                      >
-                        {row.itemType === "BOTTLE"
-                          ? BOTTLE_CATALOG.map(b => <option key={b.name} value={b.name}>{b.name} (₹{b.rate})</option>)
-                          : row.itemType === "KIT"
-                          ? STARTER_KITS_CATALOG.map(k => <option key={k.name} value={k.name}>{k.name} (₹{k.kitRate})</option>)
-                          : PRODUCT_CATALOG.map(p => <option key={p.name} value={p.name}>{p.name}</option>)}
-                      </select>
+                      <label className="block text-[9px] text-slate-500 mb-0.5">
+                        {row.itemType === "CUSTOM" ? "Custom Item Name" : "Select Item"}
+                      </label>
+                      {row.itemType === "CUSTOM" ? (
+                        <input
+                          type="text"
+                          placeholder="e.g. Tile Cleaner / Special Chemical / Sticker"
+                          value={row.productName}
+                          onChange={(e) => updateQuoteRow(row.id, { productName: e.target.value })}
+                          className="w-full bg-slate-900 border border-rose-500/50 rounded-lg px-2.5 py-2 text-white text-xs focus:outline-none focus:border-rose-400"
+                        />
+                      ) : (
+                        <select
+                          value={row.productName}
+                          onChange={(e) => updateQuoteRow(row.id, { productName: e.target.value })}
+                          className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-2 text-white text-xs"
+                        >
+                          {row.itemType === "BOTTLE"
+                            ? BOTTLE_CATALOG.map(b => <option key={b.name} value={b.name}>{b.name} (₹{b.rate})</option>)
+                            : row.itemType === "KIT"
+                            ? STARTER_KITS_CATALOG.map(k => <option key={k.name} value={k.name}>{k.name} (₹{k.kitRate})</option>)
+                            : row.itemType === "SAMPLE_KIT"
+                            ? SAMPLE_KITS_CATALOG.map(sk => <option key={sk.name} value={sk.name}>{sk.name} (₹{sk.rate})</option>)
+                            : PRODUCT_CATALOG.map(p => <option key={p.name} value={p.name}>{p.name}</option>)}
+                        </select>
+                      )}
                     </div>
                     {row.itemType === "CHEMICAL" && (() => {
                       const prodDef = PRODUCT_CATALOG.find(p => p.name === row.productName);
@@ -3223,6 +3276,30 @@ ${numberToIndianWords(quoteSummary.totalAmount)}`,
                         {(STARTER_KITS_CATALOG.find(k => k.name === row.productName)?.hasStickersOption) && (
                           <option value="withStickers">+ Stickers</option>
                         )}
+                      </select>
+                    </div>
+                  ) : row.itemType === "SAMPLE_KIT" ? (
+                    <div className="sm:col-span-2 text-center pt-1">
+                      <span className="inline-block text-[10px] text-purple-300 bg-purple-950/60 border border-purple-500/30 px-2 py-1 rounded-lg font-semibold">
+                        Sample Kit
+                      </span>
+                      <div className="text-[9px] text-amber-300 mt-0.5">
+                        {SAMPLE_KITS_CATALOG.find(s => s.name === row.productName)?.nextOrderOff?.split(" on ")[0] || "100ml Each"}
+                      </div>
+                    </div>
+                  ) : row.itemType === "CUSTOM" ? (
+                    <div className="sm:col-span-2">
+                      <label className="block text-[9px] text-slate-500 mb-0.5">Unit</label>
+                      <select
+                        value={row.unit}
+                        onChange={(e) => updateQuoteRow(row.id, { unit: e.target.value })}
+                        className="w-full bg-slate-900 border border-rose-500/40 rounded-lg px-2 py-2 text-rose-300 text-xs font-mono"
+                      >
+                        <option value="pcs">Pcs</option>
+                        <option value="kg">Kg</option>
+                        <option value="ltr">Ltr</option>
+                        <option value="pac">Pac</option>
+                        <option value="kit">Kit</option>
                       </select>
                     </div>
                   ) : (
