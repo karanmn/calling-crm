@@ -795,17 +795,23 @@ export default function KhushaliCallerCRM() {
             isInward = refNo.startsWith("GRN") || party.includes("factory");
           }
 
-          const key = pName.toLowerCase();
+                    const key = String(tx.productId || pName).trim().toUpperCase();
+          const ts = Number(tx.timestamp || 0);
           if (!stockMap[key]) {
             stockMap[key] = {
-              id: String(tx.productId || pName),
+              id: key,
               name: pName,
               qty: 0,
-              unit: String(tx.unit || "kg"),
+              unit: String(tx.unit || "kg").replace("unit/kg", "kg"),
               minAlert: 20,
               category: "Raw Material",
-              updatedAt: String(tx.date || "")
+              updatedAt: String(tx.date || ""),
+              _latestTs: ts
             };
+          } else if (ts >= (stockMap[key]._latestTs || 0) && pName) {
+            stockMap[key].name = pName;
+            stockMap[key].updatedAt = String(tx.date || "");
+            stockMap[key]._latestTs = ts;
           }
           stockMap[key].qty += isInward ? qty : -qty;
         });
