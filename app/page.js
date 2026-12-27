@@ -59,16 +59,16 @@ const CALLER_PROFILES = {
   }
 };
 
-// 🔥 CUSTOMER DATA API (Sales CRM — READ-ONLY for Autofill)
+// 🔥 CUSTOMER DATA API (Sales CRM — READ-ONLY for Autofill, loaded from Vercel Env Vars)
 const CUSTOMER_FIREBASE_CONFIG = {
-  apiKey: "AIzaSyCi6iBEUdcftB0-KMefq62V7Iv3N76r9P4",
-  authDomain: "khushali-sales.firebaseapp.com",
-  projectId: "khushali-sales",
-  storageBucket: "khushali-sales.firebasestorage.app",
-  messagingSenderId: "193538956954",
-  appId: "1:193538956954:web:94a256e7a4abbc2d9b0923",
-  measurementId: "G-N1PF33P8GG"
+  apiKey: process.env.NEXT_PUBLIC_CUSTOMER_FIREBASE_API_KEY || "",
+  authDomain: process.env.NEXT_PUBLIC_CUSTOMER_FIREBASE_AUTH_DOMAIN || "",
+  projectId: process.env.NEXT_PUBLIC_CUSTOMER_FIREBASE_PROJECT_ID || "khushali-sales",
+  storageBucket: process.env.NEXT_PUBLIC_CUSTOMER_FIREBASE_STORAGE_BUCKET || "",
+  messagingSenderId: process.env.NEXT_PUBLIC_CUSTOMER_FIREBASE_MESSAGING_SENDER_ID || "",
+  appId: process.env.NEXT_PUBLIC_CUSTOMER_FIREBASE_APP_ID || "",
 };
+const CUSTOMER_DB_URL = process.env.NEXT_PUBLIC_CUSTOMER_FIREBASE_DB_URL || "";
 const CUSTOMER_COLLECTIONS = [
   process.env.NEXT_PUBLIC_CUSTOMER_COLLECTION,
   "customers",
@@ -80,20 +80,19 @@ const CUSTOMER_COLLECTIONS = [
   "users"
 ].filter(Boolean);
 
-// 🔥 LIVE STOCK API (READ-ONLY — Yahan se stock kabhi minus nahi hoga!)
+// 🔥 LIVE STOCK API (READ-ONLY — Yahan se stock kabhi minus nahi hoga! Loaded from Vercel Env Vars)
 const STOCK_FIREBASE_CONFIG = {
-  apiKey: "AIzaSyD3pPGlB37Njyp7IVnV2a0k4ArRNJFZ9JY",
-  authDomain: "khushali-a24f0.firebaseapp.com",
-  projectId: "khushali-a24f0",
-  storageBucket: "khushali-a24f0.firebasestorage.app",
-  messagingSenderId: "1072051479007",
-  appId: "1:1072051479007:web:47acc32a1cb85e7c4f246a",
-  measurementId: "G-QGVJV5V7HS"
+  apiKey: process.env.NEXT_PUBLIC_STOCK_FIREBASE_API_KEY || "",
+  authDomain: process.env.NEXT_PUBLIC_STOCK_FIREBASE_AUTH_DOMAIN || "",
+  projectId: process.env.NEXT_PUBLIC_STOCK_FIREBASE_PROJECT_ID || "khushali-a24f0",
+  storageBucket: process.env.NEXT_PUBLIC_STOCK_FIREBASE_STORAGE_BUCKET || "",
+  messagingSenderId: process.env.NEXT_PUBLIC_STOCK_FIREBASE_MESSAGING_SENDER_ID || "",
+  appId: process.env.NEXT_PUBLIC_STOCK_FIREBASE_APP_ID || "",
 };
 const FIREBASE_PROJECT_ID = STOCK_FIREBASE_CONFIG.projectId;
-const FIREBASE_DB_URL = process.env.NEXT_PUBLIC_FIREBASE_DB_URL || "";
+const FIREBASE_DB_URL = process.env.NEXT_PUBLIC_STOCK_FIREBASE_DB_URL || process.env.NEXT_PUBLIC_FIREBASE_DB_URL || "";
 const FIREBASE_STOCK_COLLECTIONS = [
-  process.env.NEXT_PUBLIC_FIREBASE_STOCK_COLLECTION,
+  process.env.NEXT_PUBLIC_STOCK_COLLECTION || process.env.NEXT_PUBLIC_FIREBASE_STOCK_COLLECTION,
   "stock",
   "inventory",
   "products",
@@ -452,7 +451,7 @@ const normalizeStockRecord = (raw, fallbackKey = "") => {
     raw.name || raw.itemName || raw.productName || raw.title || raw.item || raw.product || fallbackKey || ""
   ).trim();
   if (!name) return null;
-  const qtyRaw = raw.stock ?? raw.quantity ?? raw.qty ?? raw.currentStock ?? raw.availableQty ?? raw.available ?? raw.balance ?? raw.count;
+  const qtyRaw = raw.stock ?? raw.quantity ?? raw.qty ?? raw.currentStock ?? raw.availableStock ?? raw.availableQty ?? raw.inStock ?? raw.available ?? raw.balance ?? raw.weight ?? raw.closingStock ?? raw.count;
   const qty = qtyRaw !== undefined && qtyRaw !== null && qtyRaw !== "" ? Number(qtyRaw) : NaN;
   if (isNaN(qty)) return null;
   const unit = String(raw.unit || raw.uom || (name.toLowerCase().includes("bottle") || name.toLowerCase().includes("can") || name.toLowerCase().includes("pump") || name.toLowerCase().includes("cap") ? "pcs" : "kg")).trim();
@@ -591,6 +590,7 @@ export default function KhushaliCallerCRM() {
   // Customer local profiles cache + Sales CRM Firebase customers (READ-ONLY autofill)
   const [customerProfilesCache, setCustomerProfilesCache] = useState([]);
   const [salesCrmCustomers, setSalesCrmCustomers] = useState([]);
+  const [customerSyncStatus, setCustomerSyncStatus] = useState("");
   const lastAutoSyncRef = useRef(0);
 
   // Confirmed Orders local cache (guarantees instant Daily Orders visibility across refreshes)
@@ -785,10 +785,13 @@ export default function KhushaliCallerCRM() {
       let lastErr = "";
       for (const colName of FIREBASE_STOCK_COLLECTIONS) {
         try {
-          const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(STOCK_FIREBASE_CONFIG.projectId)}/databases/(default)/documents/${encodeURIComponent(colName)}?key=${encodeURIComponent(STOCK_FIREBASE_CONFIG.apiKey)}&pageSize=200`;
+          const keyParam = STOCK_FIREBASE_CONFIG.apiKey ? `key=${encodeURIComponent(STOCK_FIREBASE_CONFIG.apiKey)}&` : "";
+          const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(STOCK_FIREBASE_CONFIG.projectId)}/databases/(default)/documents/${encodeURIComponent(colName)}?${keyParam}pageSize=200`;
           const res = await fetch(url, { method: "GET" });
           if (!res.ok) {
-            if (res.status === 403) lastErr = `Firestore permission denied on "${colName}" (check read rules).`;
+            if (res.status === 403) lastErr = `HTTP 403: "${colName}" par Firestore read permission denied hai (Firebase Rules me read allow karein).`;
+            else if (res.status === 404) lastErr = `HTTP 404: "${colName}" collection nahi mili (NEXT_PUBLIC_STOCK_COLLECTION check karein).`;
+            else lastErr = `HTTP ${res.status} on "${colName}"`;
             continue;
           }
           const data = await res.json();
@@ -867,11 +870,36 @@ export default function KhushaliCallerCRM() {
         });
       };
 
+      // Support Realtime DB URL if provided
+      if (CUSTOMER_DB_URL) {
+        try {
+          const rtRes = await fetch(`${CUSTOMER_DB_URL.replace(/\/$/, "")}.json`);
+          if (rtRes.ok) {
+            const rtData = await rtRes.json();
+            const walk = (node) => {
+              if (!node || typeof node !== "object") return;
+              Object.entries(node).forEach(([k, v]) => {
+                if (v && typeof v === "object") {
+                  addCustomerDoc(v, k);
+                  if (["customers", "clients", "parties", "buyers", "orders", "quotations", "users"].includes(k.toLowerCase())) walk(v);
+                }
+              });
+            };
+            walk(rtData);
+          }
+        } catch (e) {}
+      }
+
+      let lastCustErr = "";
       for (const colName of CUSTOMER_COLLECTIONS) {
         try {
-          const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(CUSTOMER_FIREBASE_CONFIG.projectId)}/databases/(default)/documents/${encodeURIComponent(colName)}?key=${encodeURIComponent(CUSTOMER_FIREBASE_CONFIG.apiKey)}&pageSize=300`;
+          const keyParam = CUSTOMER_FIREBASE_CONFIG.apiKey ? `key=${encodeURIComponent(CUSTOMER_FIREBASE_CONFIG.apiKey)}&` : "";
+          const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(CUSTOMER_FIREBASE_CONFIG.projectId)}/databases/(default)/documents/${encodeURIComponent(colName)}?${keyParam}pageSize=300`;
           const res = await fetch(url, { method: "GET" });
-          if (!res.ok) continue;
+          if (!res.ok) {
+            if (res.status === 403) lastCustErr = `HTTP 403 on "${colName}" (Firestore Rules me read allow karein)`;
+            continue;
+          }
           const data = await res.json();
           if (Array.isArray(data.documents) && data.documents.length > 0) {
             data.documents.forEach((doc) => {
@@ -888,10 +916,16 @@ export default function KhushaliCallerCRM() {
 
       if (collected.length > 0) {
         setSalesCrmCustomers(collected);
+        setCustomerSyncStatus(`Sales DB synced: ${collected.length} customers`);
         try { localStorage.setItem("khushali_sales_crm_customers", JSON.stringify(collected.slice(0, 1000))); } catch (e) {}
       } else {
         const cached = JSON.parse(localStorage.getItem("khushali_sales_crm_customers") || "[]");
-        if (Array.isArray(cached) && cached.length > 0) setSalesCrmCustomers(cached);
+        if (Array.isArray(cached) && cached.length > 0) {
+          setSalesCrmCustomers(cached);
+          setCustomerSyncStatus(`Cached: ${cached.length} customers`);
+        } else {
+          setCustomerSyncStatus(lastCustErr || `No customers found in "${CUSTOMER_FIREBASE_CONFIG.projectId}" (set NEXT_PUBLIC_CUSTOMER_COLLECTION)`);
+        }
       }
     } catch (err) {
       console.warn("Sales CRM customer fetch skipped:", err);
@@ -2088,7 +2122,7 @@ export default function KhushaliCallerCRM() {
             styles: { cellWidth: contentW * 0.42, valign: "top" }
           },
           {
-            content: "Terms and conditions:\nThank you for doing business with us.\nItem rates include 18% GST. Packaging & delivery charges are without GST.",
+            content: "Terms and Condition :\n1. Subject to Jaipur Jurisdiction.\n2. Goods once sold will not be taken back.\n3. E. & O. E.",
             styles: { cellWidth: contentW * 0.32, valign: "top" }
           },
           {
@@ -4232,13 +4266,20 @@ export default function KhushaliCallerCRM() {
                   )}
                 </h3>
               </div>
-              <button
-                type="button"
-                onClick={() => { setStockModalOpen(true); fetchLiveStockFromFirebase(); }}
-                className="text-[11px] bg-sky-50 border border-sky-200 text-sky-700 font-bold px-2.5 py-1 rounded-xl flex items-center gap-1 hover:bg-sky-100"
-              >
-                <Boxes className="w-3.5 h-3.5" /> Check Live Stock
-              </button>
+              <div className="flex items-center gap-2 flex-wrap">
+                {customerSyncStatus && (
+                  <span className={`text-[10px] font-bold px-2.5 py-1 rounded-xl border ${customerSyncStatus.startsWith("Sales DB synced") ? "bg-emerald-50 border-emerald-200 text-emerald-700" : "bg-amber-50 border-amber-200 text-amber-800"}`}>
+                    {customerSyncStatus}
+                  </span>
+                )}
+                <button
+                  type="button"
+                  onClick={() => { setStockModalOpen(true); fetchLiveStockFromFirebase(); }}
+                  className="text-[11px] bg-sky-50 border border-sky-200 text-sky-700 font-bold px-2.5 py-1 rounded-xl flex items-center gap-1 hover:bg-sky-100"
+                >
+                  <Boxes className="w-3.5 h-3.5" /> Check Live Stock
+                </button>
+              </div>
             </div>
 
             {/* CUSTOMER FIELDS WITH LIVE AUTOFILL DROPDOWN */}
