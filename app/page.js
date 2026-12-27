@@ -811,8 +811,10 @@ export default function KhushaliCallerCRM() {
               setStockItems(parsed);
               setStockSourceInfo(`Firestore /${colName} (${parsed.length} items)`);
               try { localStorage.setItem("khushali_live_stock_cache", JSON.stringify(parsed)); } catch (e) {}
-              setStockLoading(false);
+                           setStockLoading(false);
               return;
+            } else if (data.documents[0]?.fields) {
+              lastErr = `"${colName}" me ${data.documents.length} docs mile, fields: ${Object.keys(data.documents[0].fields).join(", ")}`;
             }
           }
         } catch (err) {
