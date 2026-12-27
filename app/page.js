@@ -750,96 +750,92 @@ export default function KhushaliCallerCRM() {
     setStockLoading(true);
     setStockError("");
     try {
-      // 1. If Realtime Database URL is explicitly provided
-      if (FIREBASE_DB_URL) {
-        const cleanUrl = FIREBASE_DB_URL.replace(/\/$/, "");
-        const res = await fetch(`${cleanUrl}.json`);
-        if (res.ok) {
-          const data = await res.json();
-          const parsed = [];
-          const extractFromNode = (node) => {
-            if (!node || typeof node !== "object") return;
-            Object.entries(node).forEach(([k, v]) => {
-              if (v && typeof v === "object") {
-                const norm = normalizeStockRecord(v, k);
-                if (norm) parsed.push(norm);
-                else if (["stock", "inventory", "products", "raw_materials", "items"].includes(k.toLowerCase())) {
-                  extractFromNode(v);
-                }
-              }
-            });
-          };
-          extractFromNode(data);
-          if (parsed.length > 0) {
-            setStockItems(parsed);
-            setStockSourceInfo(`Firebase RTDB (${parsed.length} items)`);
-            try { localStorage.setItem("khushali_live_stock_cache", JSON.stringify(parsed)); } catch (e) {}
-            setStockLoading(false);
-            return;
-          }
+      const keyParam = STOCK_FIREBASE_CONFIG.apiKey
+        ? `key=${encodeURIComponent(STOCK_FIREBASE_CONFIG.apiKey)}&`
+        : "";
+      const stockMap = {};
+      let pageToken = "";
+      let totalTx = 0;
+
+      // Read ALL pages of `transactions` (STRICTLY READ-ONLY GET)
+      for (let page = 0; page < 15; page++) {
+        const tokenParam = pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : "";
+        const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(STOCK_FIREBASE_CONFIG.projectId)}/databases/(default)/documents/transactions?${keyParam}pageSize=300${tokenParam}`;
+        const res = await fetch(url, { method: "GET" });
+        if (!res.ok) {
+          throw new Error(
+            res.status === 403
+              ? 'HTTP 403: "transactions" par Firestore read permission denied hai.'
+              : `HTTP ${res.status} on "transactions"`
+          );
         }
+        const data = await res.json();
+        const docs = Array.isArray(data.documents) ? data.documents : [];
+        totalTx += docs.length;
+
+        docs.forEach((doc) => {
+          const tx = {};
+          Object.entries(doc.fields || {}).forEach(([fk, fv]) => {
+            tx[fk] = parseFirestoreValue(fv);
+          });
+          const pName = String(tx.productName || tx.name || tx.productId || "").trim();
+          const qty = Number(tx.qty ?? tx.quantity ?? 0);
+          if (!pName || isNaN(qty) || qty === 0) return;
+
+          const txType = String(tx.type || tx.txType || tx.transactionType || "").toUpperCase();
+          const refNo = String(tx.refNumber || "").toUpperCase();
+          const party = String(tx.party || "").toLowerCase();
+
+          let isInward = false;
+          if (txType) {
+            if (/IN|ADD|CREDIT|PURCHASE|GRN|PROD|RETURN/.test(txType)) isInward = true;
+            else if (/OUT|DISPATCH|SALE|DEBIT|DILUT|ISSUE|USE/.test(txType)) isInward = false;
+            else isInward = refNo.startsWith("GRN") || party.includes("factory");
+          } else {
+            isInward = refNo.startsWith("GRN") || party.includes("factory");
+          }
+
+          const key = pName.toLowerCase();
+          if (!stockMap[key]) {
+            stockMap[key] = {
+              id: String(tx.productId || pName),
+              name: pName,
+              qty: 0,
+              unit: String(tx.unit || "kg"),
+              minAlert: 20,
+              category: "Raw Material",
+              updatedAt: String(tx.date || "")
+            };
+          }
+          stockMap[key].qty += isInward ? qty : -qty;
+        });
+
+        if (!data.nextPageToken || docs.length === 0) break;
+        pageToken = data.nextPageToken;
       }
 
-      // 2. Try Firestore REST API collections on STOCK project `khushali-a24f0` (STRICTLY READ-ONLY GET)
-      let lastErr = "";
-      for (const colName of FIREBASE_STOCK_COLLECTIONS) {
-        try {
-          const keyParam = STOCK_FIREBASE_CONFIG.apiKey ? `key=${encodeURIComponent(STOCK_FIREBASE_CONFIG.apiKey)}&` : "";
-         const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(STOCK_FIREBASE_CONFIG.projectId)}/databases/(default)/documents/${colName}?${keyParam}pageSize=200`;
-         const res = await fetch(url, { method: "GET" });
-          if (!res.ok) {
-            if (res.status === 403) lastErr = `HTTP 403: "${colName}" par Firestore read permission denied hai (Firebase Rules me read allow karein).`;
-            else if (res.status === 404) lastErr = `HTTP 404: "${colName}" collection nahi mili (NEXT_PUBLIC_STOCK_COLLECTION check karein).`;
-            else lastErr = `HTTP ${res.status} on "${colName}"`;
-            continue;
-          }
-          const data = await res.json();
-          if (Array.isArray(data.documents) && data.documents.length > 0) {
-            const parsed = [];
-            data.documents.forEach((doc) => {
-              const docId = String(doc.name || "").split("/").pop() || "";
-              const fieldsObj = {};
-              Object.entries(doc.fields || {}).forEach(([fk, fv]) => {
-                fieldsObj[fk] = parseFirestoreValue(fv);
-              });
-              const norm = normalizeStockRecord(fieldsObj, docId);
-              if (norm) parsed.push(norm);
-            });
-            if (parsed.length > 0) {
-              parsed.sort((a, b) => a.name.localeCompare(b.name));
-              setStockItems(parsed);
-              setStockSourceInfo(`Firestore /${colName} (${parsed.length} items)`);
-              try { localStorage.setItem("khushali_live_stock_cache", JSON.stringify(parsed)); } catch (e) {}
-                           setStockLoading(false);
-              return;
-            } else if (data.documents[0]?.fields) {
-              lastErr = `"${colName}" me ${data.documents.length} docs mile, fields: ${Object.keys(data.documents[0].fields).join(", ")}`;
-            }
-          }
-        } catch (err) {
-          lastErr = err.message || "Network error";
-        }
-      }
+      const parsed = Object.values(stockMap)
+        .map((it) => ({ ...it, qty: Math.round(it.qty * 100) / 100 }))
+        .sort((a, b) => a.name.localeCompare(b.name));
 
-      // Fallback to cached stock if available
+      if (parsed.length > 0) {
+        setStockItems(parsed);
+        setStockSourceInfo(`Firestore /transactions (${totalTx} entries → ${parsed.length} SKUs)`);
+        try { localStorage.setItem("khushali_live_stock_cache", JSON.stringify(parsed)); } catch (e) {}
+      } else {
+        setStockError(`"transactions" me ${totalTx} docs mile, par stock calculate nahi ho paya.`);
+      }
+    } catch (err) {
       const cachedStock = JSON.parse(localStorage.getItem("khushali_live_stock_cache") || "[]");
       if (Array.isArray(cachedStock) && cachedStock.length > 0) {
         setStockItems(cachedStock);
         setStockSourceInfo(`Cached Stock (${cachedStock.length} items)`);
-        setStockError(lastErr || "Live Firebase sync unavailable — showing cached stock.");
-      } else {
-        setStockError(
-          lastErr ||
-          `Firebase project "${FIREBASE_PROJECT_ID}" se stock collection nahi mili. .env me NEXT_PUBLIC_FIREBASE_STOCK_COLLECTION (ya NEXT_PUBLIC_FIREBASE_DB_URL) set karein aur public read rules check karein.`
-        );
       }
-    } catch (err) {
       setStockError("Stock sync error: " + (err.message || "Unknown"));
     } finally {
       setStockLoading(false);
     }
   };
-
   // 🔥 FETCH CUSTOMERS FROM SALES CRM FIREBASE (`khushali-sales` — STRICTLY READ-ONLY GET for Autofill)
   const fetchSalesCrmCustomers = async () => {
     try {
