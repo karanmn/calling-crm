@@ -451,11 +451,11 @@ const normalizeStockRecord = (raw, fallbackKey = "") => {
     raw.name || raw.itemName || raw.productName || raw.title || raw.item || raw.product || fallbackKey || ""
   ).trim();
   if (!name) return null;
-  const qtyRaw = raw.stock ?? raw.quantity ?? raw.qty ?? raw.currentStock ?? raw.availableStock ?? raw.availableQty ?? raw.inStock ?? raw.available ?? raw.balance ?? raw.weight ?? raw.closingStock ?? raw.count;
+  const qtyRaw = raw.stockKg ?? raw.stock ?? raw.quantity ?? raw.qty ?? raw.currentStock ?? raw.availableStock ?? raw.availableQty ?? raw.inStock ?? raw.available ?? raw.balance ?? raw.weight ?? raw.closingStock ?? raw.count;
   const qty = qtyRaw !== undefined && qtyRaw !== null && qtyRaw !== "" ? Number(qtyRaw) : NaN;
   if (isNaN(qty)) return null;
   const unit = String(raw.unit || raw.uom || (name.toLowerCase().includes("bottle") || name.toLowerCase().includes("can") || name.toLowerCase().includes("pump") || name.toLowerCase().includes("cap") ? "pcs" : "kg")).trim();
-  const minAlert = Number(raw.minStock ?? raw.lowStockThreshold ?? raw.reorderLevel ?? raw.minAlert ?? (unit === "pcs" ? 50 : 10));
+  const minAlert = Number(raw.minThresholdKg ?? raw.minStock ?? raw.lowStockThreshold ?? raw.reorderLevel ?? raw.minAlert ?? (unit === "pcs" ? 50 : 10));
   const category = String(raw.category || raw.type || (unit === "pcs" ? "Packaging" : "Raw Material")).trim();
   return {
     id: String(raw.id || fallbackKey || name),
