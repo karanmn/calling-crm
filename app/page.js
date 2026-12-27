@@ -1,5 +1,5 @@
 "use client";
-import React, { useState, useEffect, useMemo } from "react";
+import React, { useState, useEffect, useMemo, useRef } from "react";
 import { 
   Phone, MessageSquare, Lock, LogOut, RefreshCw, 
   X, BellRing, PlusCircle, CheckCircle2, ArrowRight,
@@ -59,8 +59,38 @@ const CALLER_PROFILES = {
   }
 };
 
-// 🔥 FIREBASE STOCK SYNC CONFIG (Auto-reads Firestore REST API or Realtime DB JSON)
-const FIREBASE_PROJECT_ID = process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID || "khushali-sales";
+// 🔥 CUSTOMER DATA API (Sales CRM — READ-ONLY for Autofill)
+const CUSTOMER_FIREBASE_CONFIG = {
+  apiKey: "AIzaSyCi6iBEUdcftB0-KMefq62V7Iv3N76r9P4",
+  authDomain: "khushali-sales.firebaseapp.com",
+  projectId: "khushali-sales",
+  storageBucket: "khushali-sales.firebasestorage.app",
+  messagingSenderId: "193538956954",
+  appId: "1:193538956954:web:94a256e7a4abbc2d9b0923",
+  measurementId: "G-N1PF33P8GG"
+};
+const CUSTOMER_COLLECTIONS = [
+  process.env.NEXT_PUBLIC_CUSTOMER_COLLECTION,
+  "customers",
+  "clients",
+  "parties",
+  "buyers",
+  "orders",
+  "quotations",
+  "users"
+].filter(Boolean);
+
+// 🔥 LIVE STOCK API (READ-ONLY — Yahan se stock kabhi minus nahi hoga!)
+const STOCK_FIREBASE_CONFIG = {
+  apiKey: "AIzaSyD3pPGlB37Njyp7IVnV2a0k4ArRNJFZ9JY",
+  authDomain: "khushali-a24f0.firebaseapp.com",
+  projectId: "khushali-a24f0",
+  storageBucket: "khushali-a24f0.firebasestorage.app",
+  messagingSenderId: "1072051479007",
+  appId: "1:1072051479007:web:47acc32a1cb85e7c4f246a",
+  measurementId: "G-QGVJV5V7HS"
+};
+const FIREBASE_PROJECT_ID = STOCK_FIREBASE_CONFIG.projectId;
 const FIREBASE_DB_URL = process.env.NEXT_PUBLIC_FIREBASE_DB_URL || "";
 const FIREBASE_STOCK_COLLECTIONS = [
   process.env.NEXT_PUBLIC_FIREBASE_STOCK_COLLECTION,
@@ -68,7 +98,9 @@ const FIREBASE_STOCK_COLLECTIONS = [
   "inventory",
   "products",
   "raw_materials",
-  "items"
+  "items",
+  "materials",
+  "godown_stock"
 ].filter(Boolean);
 
 // 📚 OFFICIAL KHUSHALI CHEMICALS CATALOG & FORMULATION DATA (12 Unified SKUs + Flavours)
@@ -556,8 +588,10 @@ export default function KhushaliCallerCRM() {
   const [stockModalOpen, setStockModalOpen] = useState(false);
   const [stockSearchQuery, setStockSearchQuery] = useState("");
 
-  // Customer local profiles cache (persists GST / Aadhar / Business Name / Alt Phone for autofill)
+  // Customer local profiles cache + Sales CRM Firebase customers (READ-ONLY autofill)
   const [customerProfilesCache, setCustomerProfilesCache] = useState([]);
+  const [salesCrmCustomers, setSalesCrmCustomers] = useState([]);
+  const lastAutoSyncRef = useRef(0);
 
   // Confirmed Orders local cache (guarantees instant Daily Orders visibility across refreshes)
   const [confirmedOrdersCache, setConfirmedOrdersCache] = useState([]);
@@ -622,7 +656,6 @@ export default function KhushaliCallerCRM() {
   
   // Call Update Inputs
   const [callStatusInput, setCallStatusInput] = useState("Interested");
-  const [leadPriorityInput, setLeadPriorityInput] = useState("WARM");
   const [orderAmountInput, setOrderAmountInput] = useState("");
   const [orderDetailsInput, setOrderDetailsInput] = useState("");
   const [visitDateInput, setVisitDateInput] = useState("");
@@ -641,11 +674,8 @@ export default function KhushaliCallerCRM() {
     number: "",
     altNumber: "",
     city: "",
-    budget: "",
-    chemicals: "",
     idType: "GST",
     idNumber: "",
-    priority: "HOT",
     note: "",
     targetCaller: "piyush"
   });
@@ -660,8 +690,6 @@ export default function KhushaliCallerCRM() {
     number: "",
     altNumber: "",
     city: "",
-    budget: "",
-    chemicals: "",
     idType: "GST",
     idNumber: ""
   });
@@ -753,12 +781,12 @@ export default function KhushaliCallerCRM() {
         }
       }
 
-      // 2. Try Firestore REST API collections on project `khushali-sales`
+      // 2. Try Firestore REST API collections on STOCK project `khushali-a24f0` (STRICTLY READ-ONLY GET)
       let lastErr = "";
       for (const colName of FIREBASE_STOCK_COLLECTIONS) {
         try {
-          const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(FIREBASE_PROJECT_ID)}/databases/(default)/documents/${encodeURIComponent(colName)}?pageSize=200`;
-          const res = await fetch(url);
+          const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(STOCK_FIREBASE_CONFIG.projectId)}/databases/(default)/documents/${encodeURIComponent(colName)}?key=${encodeURIComponent(STOCK_FIREBASE_CONFIG.apiKey)}&pageSize=200`;
+          const res = await fetch(url, { method: "GET" });
           if (!res.ok) {
             if (res.status === 403) lastErr = `Firestore permission denied on "${colName}" (check read rules).`;
             continue;
@@ -808,6 +836,80 @@ export default function KhushaliCallerCRM() {
     }
   };
 
+  // 🔥 FETCH CUSTOMERS FROM SALES CRM FIREBASE (`khushali-sales` — STRICTLY READ-ONLY GET for Autofill)
+  const fetchSalesCrmCustomers = async () => {
+    try {
+      const collected = [];
+      const seen = new Set();
+
+      const addCustomerDoc = (obj, fallbackId = "") => {
+        if (!obj || typeof obj !== "object") return;
+        const name = String(obj.customerName || obj.name || obj.clientName || obj.partyName || obj.buyerName || "").trim();
+        const businessName = String(obj.businessName || obj.firmName || obj.companyName || obj.shopName || "").trim();
+        const phone = String(obj.customerPhone || obj.phone || obj.mobile || obj.contactNumber || obj.number || obj.whatsapp || "").replace(/[^0-9]/g, "");
+        const altPhone = String(obj.altPhone || obj.alternateNumber || obj.altNumber || obj.phone2 || "").replace(/[^0-9]/g, "");
+        const address = String(obj.customerAddress || obj.address || obj.fullAddress || obj.city || "").trim();
+        const idNumber = String(obj.idNumber || obj.gst || obj.gstin || obj.GSTIN || obj.aadhar || obj.aadhaar || "").trim();
+        const idType = (obj.idType === "AADHAR" || (obj.aadhar && !obj.gst && !obj.gstin)) ? "AADHAR" : "GST";
+        if (!name && !businessName && phone.length < 8) return;
+        const key = phone.length >= 8 ? `ph_${normalizePhone10(phone)}` : `nm_${(businessName || name).toLowerCase()}`;
+        if (seen.has(key)) return;
+        seen.add(key);
+        collected.push({
+          id: fallbackId || key,
+          name: name || businessName,
+          businessName,
+          phone,
+          altPhone,
+          address,
+          idType,
+          idNumber
+        });
+      };
+
+      for (const colName of CUSTOMER_COLLECTIONS) {
+        try {
+          const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(CUSTOMER_FIREBASE_CONFIG.projectId)}/databases/(default)/documents/${encodeURIComponent(colName)}?key=${encodeURIComponent(CUSTOMER_FIREBASE_CONFIG.apiKey)}&pageSize=300`;
+          const res = await fetch(url, { method: "GET" });
+          if (!res.ok) continue;
+          const data = await res.json();
+          if (Array.isArray(data.documents) && data.documents.length > 0) {
+            data.documents.forEach((doc) => {
+              const docId = String(doc.name || "").split("/").pop() || "";
+              const fieldsObj = {};
+              Object.entries(doc.fields || {}).forEach(([fk, fv]) => {
+                fieldsObj[fk] = parseFirestoreValue(fv);
+              });
+              addCustomerDoc(fieldsObj, docId);
+            });
+          }
+        } catch (err) {}
+      }
+
+      if (collected.length > 0) {
+        setSalesCrmCustomers(collected);
+        try { localStorage.setItem("khushali_sales_crm_customers", JSON.stringify(collected.slice(0, 1000))); } catch (e) {}
+      } else {
+        const cached = JSON.parse(localStorage.getItem("khushali_sales_crm_customers") || "[]");
+        if (Array.isArray(cached) && cached.length > 0) setSalesCrmCustomers(cached);
+      }
+    } catch (err) {
+      console.warn("Sales CRM customer fetch skipped:", err);
+    }
+  };
+
+  // Throttled auto-sync whenever caller clicks/focuses any input field (15s cooldown to avoid spam)
+  const triggerAutoSyncOnInput = () => {
+    if (!loggedInCaller) return;
+    const now = Date.now();
+    if (now - lastAutoSyncRef.current < 15000) return;
+    lastAutoSyncRef.current = now;
+    fetchCallerSheet(true);
+    fetchSavedQuotations();
+    fetchSalesCrmCustomers();
+    fetchLiveStockFromFirebase();
+  };
+
   const handleLogin = (e) => {
     e.preventDefault();
     const profile = CALLER_PROFILES[selectedProfile];
@@ -833,17 +935,6 @@ export default function KhushaliCallerCRM() {
     setSnoozedKeys([]);
     setAutoDialerActive(false);
     sessionStorage.removeItem("khushali_active_caller");
-  };
-
-  const getLeadPriority = (lead) => {
-    const status = lead["Call_Status"] || "";
-    const allNotes = FOLLOWUP_FLOW.map(f => lead[f.noteCol] || "").join(" ");
-    if (allNotes.includes("[🔥 HOT]") || status === "Planning to Visit Office") return "HOT";
-    if (allNotes.includes("[🔵 COLD]")) return "COLD";
-    if (allNotes.includes("[🟡 WARM]")) return "WARM";
-    const budgetNum = parseFloat(String(lead["सर आपका बजट कितना है?"] || "").replace(/[^0-9]/g, "")) || 0;
-    if (budgetNum >= 15000) return "HOT";
-    return "WARM";
   };
 
   const getLeadRemarksList = (lead) => {
@@ -964,7 +1055,10 @@ export default function KhushaliCallerCRM() {
       });
     };
 
-    // Priority 1: Saved Quotations (richest GST/Aadhar & address data)
+    // Priority 1: Sales CRM Firebase Database (`khushali-sales`)
+    salesCrmCustomers.forEach((c) => addOrMerge(c));
+
+    // Priority 2: Saved Quotations (richest GST/Aadhar & address data)
     savedQuotations.forEach((q) => addOrMerge({
       name: q.customerName,
       businessName: q.businessName,
@@ -990,7 +1084,7 @@ export default function KhushaliCallerCRM() {
     }));
 
     return Array.from(map.values());
-  }, [savedQuotations, customerProfilesCache, allTeamLeads]);
+  }, [salesCrmCustomers, savedQuotations, customerProfilesCache, allTeamLeads]);
 
   // Live autofill dropdown matches for Quotation Modal
   const quoteAutofillMatches = useMemo(() => {
@@ -1038,9 +1132,9 @@ export default function KhushaliCallerCRM() {
   }, [newLeadForm.number, allTeamLeads, leads]);
 
   // FETCH BOTH CALLERS FOR CROSS-CALLER DUPLICATE CHECK + SCOPE VIEW BY ROLE
-  const fetchCallerSheet = async () => {
+  const fetchCallerSheet = async (silent = false) => {
     if (!loggedInCaller) return;
-    setLoading(true);
+    if (!silent) setLoading(true);
     try {
       const urls = [
         { id: "piyush", name: "Piyush", url: CALLER_PROFILES.piyush.sheetApiUrl },
@@ -1093,7 +1187,7 @@ export default function KhushaliCallerCRM() {
     } catch (err) {
       console.error("Sheet fetch error:", err);
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   };
 
@@ -1194,6 +1288,7 @@ export default function KhushaliCallerCRM() {
     if (loggedInCaller) {
       fetchCallerSheet();
       fetchSavedQuotations();
+      fetchSalesCrmCustomers();
       fetchLiveStockFromFirebase();
     }
   }, [loggedInCaller]);
@@ -1601,7 +1696,7 @@ export default function KhushaliCallerCRM() {
       const finalNet = Math.round(Number(netAmount) || 0);
       const phoneNorm = normalizePhone10(q.customerPhone);
       const nowTime = new Date().toTimeString().slice(0, 5);
-      const orderNote = `[${targetDate} ${nowTime}] [🔥 HOT] [ORDER: ₹${finalNet}] Ref Inv #${invNo} (${q.quoteNo}) | ${q.itemsSummary || ""}`;
+      const orderNote = `[${targetDate} ${nowTime}] [ORDER: ₹${finalNet}] Ref Inv #${invNo} (${q.quoteNo}) | ${q.itemsSummary || ""}`;
 
       // 1. Update saved quotation badge to Confirmed
       setSavedQuotations((prev) => {
@@ -2326,7 +2421,6 @@ export default function KhushaliCallerCRM() {
       let revenue = 0;
       let officeVisits = 0;
       let overdueCount = 0;
-      let hotCount = 0;
 
       let monthlyCalls = 0;
       let monthlyUniqueLeads = 0;
@@ -2355,7 +2449,6 @@ export default function KhushaliCallerCRM() {
 
         if (!isClosed && status === "Planning to Visit Office") officeVisits += 1;
         if (!isClosed && nextDate && nextDate < todayDate) overdueCount += 1;
-        if (!isClosed && getLeadPriority(l) === "HOT") hotCount += 1;
 
         const callsInMonth = callDates.filter((d) => d.startsWith(selectedMonth)).length;
         if (callsInMonth > 0) {
@@ -2392,7 +2485,6 @@ export default function KhushaliCallerCRM() {
         revProgress,
         officeVisits,
         overdueCount,
-        hotCount,
         totalLeads: list.length,
         monthlyCalls,
         monthlyUniqueLeads,
@@ -2445,9 +2537,8 @@ export default function KhushaliCallerCRM() {
     let calledToday = 0;
     let ordersToday = 0;
     let officeVisit = 0;
-    let hotLeads = 0;
+    let myOrders = 0;
     let overdue = 0;
-    let upcoming = 0;
 
     const baseList = loggedInCaller?.role === "admin" && adminCallerFilter !== "all"
       ? leads.filter(l => l._callerId === adminCallerFilter)
@@ -2461,19 +2552,20 @@ export default function KhushaliCallerCRM() {
       const orderDate = getLeadOrderDate(l);
 
       if (lastCall === todayDate) calledToday += 1;
-      if (status === "Order Confirmed" && orderDate === todayDate) ordersToday += 1;
+      if (status === "Order Confirmed") {
+        myOrders += 1;
+        if (orderDate === todayDate) ordersToday += 1;
+      }
 
       if (!isClosed) {
         if (status === "Planning to Visit Office") officeVisit += 1;
-        if (getLeadPriority(l) === "HOT") hotLeads += 1;
 
         if (!nextDate || nextDate === todayDate) today += 1;
         else if (nextDate < todayDate) overdue += 1;
-        else if (nextDate > todayDate) upcoming += 1;
       }
     });
 
-    return { today, calledToday, ordersToday, officeVisit, hotLeads, overdue, upcoming, all: baseList.length };
+    return { today, calledToday, ordersToday, myOrders, officeVisit, overdue, all: baseList.length };
   }, [leads, todayDate, loggedInCaller, adminCallerFilter]);
 
   // Safe filtered quotations for BOTH Caller & Admin (fixes blank-screen TypeError crash on numeric fields!)
@@ -2611,7 +2703,6 @@ export default function KhushaliCallerCRM() {
   const handleOpenUpdateModal = (lead) => {
     setActiveLeadModal(lead);
     setCallStatusInput(lead["Call_Status"] === "Planning to Visit Office" ? "Planning to Visit Office" : "Interested");
-    setLeadPriorityInput(getLeadPriority(lead));
     setOrderAmountInput("");
     setOrderDetailsInput("");
     
@@ -2696,9 +2787,7 @@ export default function KhushaliCallerCRM() {
 
       const nowTime = new Date().toTimeString().slice(0, 5);
       const finalAmt = callStatusInput === "Order Confirmed" ? (parseFloat(orderAmountInput) || 0) : 0;
-      const priorityTag = leadPriorityInput === "HOT" ? "[🔥 HOT]" : leadPriorityInput === "COLD" ? "[🔵 COLD]" : "[🟡 WARM]";
-      
-      const noteTimestamp = `[${todayDate} ${nowTime}] ${priorityTag}`;
+      const noteTimestamp = `[${todayDate} ${nowTime}]`;
       let finalRemark = "";
       if (callStatusInput === "Order Confirmed") {
         finalRemark = `${noteTimestamp} [ORDER: ₹${finalAmt}] ${orderDetailsInput} | Note: ${callNoteInput}`;
@@ -2871,10 +2960,7 @@ export default function KhushaliCallerCRM() {
       const newRowIndex = callerLeads.length > 0 ? Math.max(...callerLeads.map(l => Number(l.rowIndex) || 0)) + 1 : 2;
 
       const cleanCity = String(newLeadForm.city || "").trim();
-      const cleanBudget = String(newLeadForm.budget || "").trim();
-      const cleanChemicals = String(newLeadForm.chemicals || "").trim();
       const cleanIdNumber = String(newLeadForm.idNumber || "").trim();
-      const priorityTag = newLeadForm.priority === "HOT" ? "[🔥 HOT]" : newLeadForm.priority === "COLD" ? "[🔵 COLD]" : "[🟡 WARM]";
 
       const newEntry = {
         rowIndex: newRowIndex,
@@ -2892,13 +2978,11 @@ export default function KhushaliCallerCRM() {
         City: cleanCity,
         ID_Type: newLeadForm.idType || "GST",
         ID_Number: cleanIdNumber,
-        "सर आपका बजट कितना है?": cleanBudget,
-        "आपको कौन कौनसे chemical चाहिए?": cleanChemicals,
         Current_Stage: "Day 1",
         Next_Call_Date: todayDate,
         Next_Call_Time: "",
         Call_Status: "New",
-        Day_1_Note: `[${todayDate}] ${priorityTag}${cleanBusinessName ? ` [Firm: ${cleanBusinessName}]` : ""}${cleanAltNumber ? ` [Alt: ${cleanAltNumber}]` : ""} ${newLeadForm.note || "Direct CRM Entry"}`
+        Day_1_Note: `[${todayDate}]${cleanBusinessName ? ` [Firm: ${cleanBusinessName}]` : ""}${cleanAltNumber ? ` [Alt: ${cleanAltNumber}]` : ""} ${newLeadForm.note || "Direct CRM Entry"}`
       };
 
       upsertCustomerProfileCache({
@@ -2926,7 +3010,7 @@ export default function KhushaliCallerCRM() {
       setShowNewAltNumber(false);
       setNewLeadForm({
         name: "", businessName: "", number: "", altNumber: "", city: "",
-        budget: "", chemicals: "", idType: "GST", idNumber: "", priority: "HOT", note: "", targetCaller: "piyush"
+        idType: "GST", idNumber: "", note: "", targetCaller: "piyush"
       });
       setTimeout(() => { fetchCallerSheet(); }, 1200);
     } catch (err) {
@@ -2948,8 +3032,6 @@ export default function KhushaliCallerCRM() {
       number: String(lead["Number"] || lead["Contact Number"] || ""),
       altNumber: existingAlt,
       city: String(lead["City"] || ""),
-      budget: String(lead["सर आपका बजट कितना है?"] || ""),
-      chemicals: String(lead["आपको कौन कौनसे chemical चाहिए?"] || ""),
       idType: lead["ID_Type"] === "AADHAR" ? "AADHAR" : "GST",
       idNumber: String(lead["ID_Number"] || lead["GSTIN"] || lead["Aadhar"] || "")
     });
@@ -2986,8 +3068,6 @@ export default function KhushaliCallerCRM() {
     try {
       setSaving(true);
       const cleanCity = String(editLeadForm.city || "").trim();
-      const cleanBudget = String(editLeadForm.budget || "").trim();
-      const cleanChemicals = String(editLeadForm.chemicals || "").trim();
       const cleanIdNumber = String(editLeadForm.idNumber || "").trim();
 
       const payload = {
@@ -2998,8 +3078,6 @@ export default function KhushaliCallerCRM() {
         number: cleanNumber,
         altNumber: cleanAltNumber,
         city: cleanCity,
-        budget: cleanBudget,
-        chemicals: cleanChemicals,
         idType: editLeadForm.idType,
         idNumber: cleanIdNumber
       };
@@ -3030,8 +3108,6 @@ export default function KhushaliCallerCRM() {
         City: cleanCity,
         ID_Type: editLeadForm.idType,
         ID_Number: cleanIdNumber,
-        "सर आपका बजट कितना है?": cleanBudget,
-        "आपको कौन कौनसे chemical चाहिए?": cleanChemicals,
       };
 
       setLeads((prev) => prev.map((item) => item._uniqueKey === editLeadForm._uniqueKey ? { ...item, ...patchFields } : item));
@@ -3078,14 +3154,12 @@ export default function KhushaliCallerCRM() {
         matchesTab = lastCall === todayDate;
       } else if (activeFilter === "orders_today") {
         matchesTab = status === "Order Confirmed" && orderDate === todayDate;
+      } else if (activeFilter === "my_orders") {
+        matchesTab = status === "Order Confirmed";
       } else if (activeFilter === "office_visit") {
         matchesTab = !isClosed && status === "Planning to Visit Office";
-      } else if (activeFilter === "hot_leads") {
-        matchesTab = !isClosed && getLeadPriority(l) === "HOT";
       } else if (activeFilter === "overdue") {
         matchesTab = !isClosed && nextDate && nextDate < todayDate;
-      } else if (activeFilter === "upcoming") {
-        matchesTab = !isClosed && nextDate && nextDate > todayDate;
       }
 
       if (!matchesTab) return false;
@@ -3097,8 +3171,7 @@ export default function KhushaliCallerCRM() {
         const num = String(l["Number"] || l["Contact Number"] || "").toLowerCase();
         const alt = String(l["Alternate_Number"] || l["Alt Number"] || "").toLowerCase();
         const city = String(l["City"] || "").toLowerCase();
-        const chem = String(l["आपको कौन कौनसे chemical चाहिए?"] || "").toLowerCase();
-        return name.includes(q) || biz.includes(q) || num.includes(q) || alt.includes(q) || city.includes(q) || chem.includes(q);
+        return name.includes(q) || biz.includes(q) || num.includes(q) || alt.includes(q) || city.includes(q);
       }
 
       return true;
@@ -3232,7 +3305,7 @@ export default function KhushaliCallerCRM() {
 
   // 🌈 BRIGHT, COLORFUL, ENERGETIC CRM DASHBOARD
   return (
-    <div className="min-h-screen bg-gradient-to-br from-slate-50 via-sky-50/70 to-emerald-50/60 text-slate-800 p-4 md:p-6 space-y-5">
+    <div onFocusCapture={triggerAutoSyncOnInput} className="min-h-screen bg-gradient-to-br from-slate-50 via-sky-50/70 to-emerald-50/60 text-slate-800 p-4 md:p-6 space-y-5">
       
       {/* TOP COLORFUL HEADER BAR */}
       <div className="bg-white border border-slate-200/80 rounded-3xl p-4 md:p-5 shadow-md shadow-sky-100/80 flex flex-col lg:flex-row justify-between items-start lg:items-center gap-4">
@@ -3328,15 +3401,17 @@ export default function KhushaliCallerCRM() {
             <PlusCircle className="w-4 h-4" /> Naya Customer
           </button>
 
-          <button
-            disabled={merging}
-            onClick={handleMergeDuplicatesNow}
-            className="flex items-center gap-1.5 bg-cyan-50 hover:bg-cyan-100 border border-cyan-300 text-cyan-800 px-3 py-2 rounded-xl text-xs font-bold transition"
-            title="Duplicate numbers ko ek row me merge karein"
-          >
-            <GitMerge className={`w-3.5 h-3.5 ${merging ? "animate-spin" : ""}`} />
-            {merging ? "Merging..." : "Merge Contacts"}
-          </button>
+          {loggedInCaller.role === "admin" && (
+            <button
+              disabled={merging}
+              onClick={handleMergeDuplicatesNow}
+              className="flex items-center gap-1.5 bg-cyan-50 hover:bg-cyan-100 border border-cyan-300 text-cyan-800 px-3 py-2 rounded-xl text-xs font-bold transition"
+              title="Duplicate numbers ko ek row me merge karein (Admin Only)"
+            >
+              <GitMerge className={`w-3.5 h-3.5 ${merging ? "animate-spin" : ""}`} />
+              {merging ? "Merging..." : "Merge Duplicates"}
+            </button>
+          )}
 
           <button
             onClick={() => { fetchCallerSheet(); fetchSavedQuotations(); fetchLiveStockFromFirebase(); }}
@@ -3838,7 +3913,7 @@ export default function KhushaliCallerCRM() {
           <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-3" />
           <input
             type="text"
-            placeholder="Search karein: Customer Name, Business Name, Mobile / Alt Number, City ya Chemicals..."
+            placeholder="Search karein: Customer Name, Business Name, Mobile / Alt Number ya City / Address..."
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             className="w-full bg-slate-50 border border-slate-200 rounded-xl pl-10 pr-10 py-2.5 text-xs md:text-sm text-slate-900 placeholder-slate-400 focus:outline-none focus:border-indigo-500 focus:bg-white transition"
@@ -3864,12 +3939,11 @@ export default function KhushaliCallerCRM() {
       <div className="flex flex-wrap gap-2">
         {[
           { id: "today", label: `Aaj Ki Calls`, count: tabCounts.today, badge: "bg-emerald-100 text-emerald-700", active: "from-emerald-500 to-teal-500" },
-          { id: "hot_leads", label: `🔥 Hot Leads`, count: tabCounts.hotLeads, badge: "bg-rose-100 text-rose-700", active: "from-rose-500 to-pink-500" },
           { id: "office_visit", label: `Office Visits 🏢`, count: tabCounts.officeVisit, badge: "bg-indigo-100 text-indigo-700", active: "from-indigo-500 to-violet-500" },
           { id: "called_today", label: `Aaj Hui Calls`, count: tabCounts.calledToday, badge: "bg-sky-100 text-sky-700", active: "from-sky-500 to-blue-500" },
           { id: "orders_today", label: `Aaj Ke Orders 🏆`, count: tabCounts.ordersToday, badge: "bg-amber-100 text-amber-800", active: "from-amber-400 to-orange-500" },
+          { id: "my_orders", label: `My Orders ✅`, count: tabCounts.myOrders, badge: "bg-teal-100 text-teal-800", active: "from-teal-500 to-emerald-600" },
           { id: "overdue", label: `Overdue Calls`, count: tabCounts.overdue, badge: "bg-rose-100 text-rose-700", active: "from-rose-600 to-red-500" },
-          { id: "upcoming", label: `Upcoming Calls`, count: tabCounts.upcoming, badge: "bg-purple-100 text-purple-700", active: "from-purple-500 to-fuchsia-500" },
           { id: "all", label: `All Leads`, count: tabCounts.all, badge: "bg-slate-200 text-slate-700", active: "from-slate-700 to-slate-900" },
         ].map((tab) => (
           <button
@@ -3897,8 +3971,8 @@ export default function KhushaliCallerCRM() {
           <table className="w-full text-left text-sm">
             <thead>
               <tr className="bg-gradient-to-r from-indigo-50 via-sky-50 to-emerald-50 text-slate-600 border-b border-slate-200 text-[11px] uppercase tracking-wider font-extrabold">
-                <th className="p-3.5">Customer & Priority</th>
-                <th className="p-3.5">City, Budget & Requirement</th>
+                <th className="p-3.5">Customer</th>
+                <th className="p-3.5">City / Address</th>
                 <th className="p-3.5">Status / Stage</th>
                 <th className="p-3.5">Last Call</th>
                 <th className="p-3.5">Next Call / Visit Time</th>
@@ -3916,7 +3990,6 @@ export default function KhushaliCallerCRM() {
                 filteredLeads.map((lead, index) => {
                   const stage = lead["Current_Stage"] || "Day 1";
                   const status = lead["Call_Status"] || "New";
-                  const priority = getLeadPriority(lead);
                   const nextDate = normalizeSheetDate(lead["Next_Call_Date"]) || "Today";
                   const nextTime = lead["Next_Call_Time"] || "";
                   const lastDate = normalizeSheetDate(lead["Last_Call_Date"]) || "—";
@@ -3939,13 +4012,7 @@ export default function KhushaliCallerCRM() {
                         >
                           <span className="underline decoration-dotted underline-offset-4">{lead["Name"] || "—"}</span>
                           <History className="w-3.5 h-3.5 opacity-60 group-hover:opacity-100 text-indigo-600" />
-                          <span className={`text-[9px] px-1.5 py-0.5 rounded-full font-black uppercase ${
-                            priority === "HOT" ? "bg-rose-100 text-rose-700 border border-rose-300" :
-                            priority === "COLD" ? "bg-sky-100 text-sky-700 border border-sky-300" :
-                            "bg-amber-100 text-amber-800 border border-amber-300"
-                          }`}>
-                            {priority === "HOT" ? "🔥 HOT" : priority}
-                          </span>
+
                           {loggedInCaller.role === "admin" && (
                             <span className="text-[9px] bg-slate-100 text-slate-700 px-1.5 py-0.5 rounded-full border border-slate-300 font-bold">
                               {lead._callerName}
@@ -3963,16 +4030,8 @@ export default function KhushaliCallerCRM() {
                         </div>
                       </td>
                       <td className="p-3.5">
-                        <div className="text-slate-700 text-xs font-semibold flex items-center gap-2 flex-wrap">
-                          <span>{lead["City"] || "—"}</span>
-                          {lead["सर आपका बजट कितना है?"] && (
-                            <span className="text-[10px] text-orange-700 bg-orange-50 border border-orange-200 px-1.5 py-0.5 rounded font-bold">
-                              Budget: ₹{lead["सर आपका बजट कितना है?"]}
-                            </span>
-                          )}
-                        </div>
-                        <div className="text-[11px] text-slate-500 truncate max-w-xs mt-0.5">
-                          {lead["आपको कौन कौनसे chemical चाहिए?"] || "—"}
+                        <div className="text-slate-700 text-xs font-semibold max-w-xs truncate">
+                          {lead["City"] || "—"}
                         </div>
                       </td>
                       <td className="p-3.5">
@@ -4065,7 +4124,12 @@ export default function KhushaliCallerCRM() {
                 <span className="text-[10px] font-black uppercase tracking-wider text-sky-600 flex items-center gap-1">
                   <Boxes className="w-3.5 h-3.5" /> Firebase Live Stock Sync ({FIREBASE_PROJECT_ID})
                 </span>
-                <h3 className="text-xl font-black text-slate-900 mt-0.5">Live Inventory / Stock Availability</h3>
+                <h3 className="text-xl font-black text-slate-900 mt-0.5 flex items-center gap-2 flex-wrap">
+                  <span>Live Inventory / Stock Availability</span>
+                  <span className="text-[10px] font-extrabold bg-emerald-100 text-emerald-800 border border-emerald-300 px-2 py-0.5 rounded-full">
+                    Read-Only • Stock Minus Nahi Hoga
+                  </span>
+                </h3>
                 {stockSourceInfo && <p className="text-[11px] text-emerald-700 font-bold mt-0.5">Connected: {stockSourceInfo}</p>}
               </div>
               <button
@@ -4956,9 +5020,6 @@ export default function KhushaliCallerCRM() {
                 )}
               </div>
               <p className="text-sm font-mono font-bold text-emerald-700">{smartPopupLead["Number"] || smartPopupLead["Contact Number"]}</p>
-              <div className="text-xs text-slate-700">
-                <strong>Requirement:</strong> {smartPopupLead["आपको कौन कौनसे chemical चाहिए?"] || "—"}
-              </div>
               {smartPopupLead["City"] && (
                 <div className="text-xs text-slate-500"><strong>City:</strong> {smartPopupLead["City"]}</div>
               )}
@@ -5019,9 +5080,7 @@ export default function KhushaliCallerCRM() {
             </div>
 
             <div className="grid grid-cols-2 gap-2 text-xs bg-slate-50 p-3 rounded-2xl border border-slate-200">
-              <div><span className="text-slate-500">City:</span> <span className="font-bold text-slate-800">{historyModalLead["City"] || "—"}</span></div>
-              <div><span className="text-slate-500">Budget:</span> <span className="font-bold text-emerald-700">₹{historyModalLead["सर आपका बजट कितना है?"] || "—"}</span></div>
-              <div className="col-span-2 mt-1"><span className="text-slate-500">Requirement:</span> <span className="font-semibold text-slate-800">{historyModalLead["आपको कौन कौनसे chemical चाहिए?"] || "—"}</span></div>
+              <div className="col-span-2"><span className="text-slate-500">City / Address:</span> <span className="font-bold text-slate-800">{historyModalLead["City"] || "—"}</span></div>
               <div className="col-span-2 mt-1"><span className="text-slate-500">Current Status:</span> <span className="font-extrabold text-orange-600">{historyModalLead["Call_Status"] || "New"} ({historyModalLead["Current_Stage"] || "Day 1"})</span></div>
             </div>
 
@@ -5118,34 +5177,7 @@ export default function KhushaliCallerCRM() {
                     </div>
                   </div>
 
-                  <div className="bg-slate-50 p-3 rounded-2xl border border-slate-200 text-xs flex flex-wrap justify-between gap-2">
-                    <div><span className="text-slate-500">Requirement:</span> <span className="text-emerald-700 font-extrabold">{activeLeadModal["आपको कौन कौनसे chemical चाहिए?"] || "—"}</span></div>
-                    <div><span className="text-slate-500">Budget:</span> <span className="text-orange-600 font-extrabold">₹{activeLeadModal["सर आपका बजट कितना है?"] || "—"}</span></div>
-                  </div>
 
-                  <div>
-                    <label className="text-xs font-bold text-slate-600 block mb-1.5">Lead Priority Tag</label>
-                    <div className="grid grid-cols-3 gap-2">
-                      {[
-                        { id: "HOT", label: "🔥 HOT", activeCls: "bg-rose-100 border-rose-500 text-rose-700" },
-                        { id: "WARM", label: "🟡 WARM", activeCls: "bg-amber-100 border-amber-500 text-amber-800" },
-                        { id: "COLD", label: "🔵 COLD", activeCls: "bg-sky-100 border-sky-500 text-sky-800" },
-                      ].map((p) => (
-                        <button
-                          key={p.id}
-                          type="button"
-                          onClick={() => setLeadPriorityInput(p.id)}
-                          className={`py-2 px-2.5 rounded-xl border-2 text-xs font-black transition ${
-                            leadPriorityInput === p.id
-                              ? p.activeCls
-                              : "bg-slate-50 border-slate-200 text-slate-500"
-                          }`}
-                        >
-                          {p.label}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
 
                   <div>
                     <label className="text-xs font-bold text-slate-600 block mb-1">Call Outcome / Status *</label>
@@ -5334,10 +5366,8 @@ export default function KhushaliCallerCRM() {
                               {activeLeadModal["Current_Stage"] || "Day 1"} • {activeLeadModal["Call_Status"] || "New"}
                             </span>
                           </div>
-                          <div className="grid grid-cols-2 gap-1 text-[11px] text-slate-700 pt-1">
-                            <div><span className="text-slate-400">City:</span> {activeLeadModal["City"] || "—"}</div>
-                            <div><span className="text-slate-400">Budget:</span> ₹{activeLeadModal["सर आपका बजट कितना है?"] || "—"}</div>
-                            <div className="col-span-2"><span className="text-slate-400">Chemicals:</span> {activeLeadModal["आपको कौन कौनसे chemical चाहिए?"] || "—"}</div>
+                          <div className="text-[11px] text-slate-700 pt-1">
+                            <div><span className="text-slate-400">City / Address:</span> {activeLeadModal["City"] || "—"}</div>
                           </div>
                         </div>
 
@@ -5443,34 +5473,20 @@ export default function KhushaliCallerCRM() {
                 />
               </div>
 
-              <div className="grid grid-cols-2 gap-2">
-                <div>
-                  <label className="text-xs font-bold text-slate-700 block mb-1">Mobile Number *</label>
-                  <input
-                    type="text"
-                    required
-                    placeholder="e.g. 9876543210"
-                    value={newLeadForm.number}
-                    onChange={(e) => setNewLeadForm({ ...newLeadForm, number: e.target.value })}
-                    className={`w-full bg-slate-50 border rounded-xl px-3 py-2 text-sm font-mono font-bold focus:outline-none ${
-                      liveDuplicateLead
-                        ? "border-rose-500 text-rose-600 bg-rose-50"
-                        : "border-slate-300 text-emerald-700 focus:border-indigo-500 focus:bg-white"
-                    }`}
-                  />
-                </div>
-                <div>
-                  <label className="text-xs font-bold text-slate-700 block mb-1">Priority</label>
-                  <select
-                    value={newLeadForm.priority}
-                    onChange={(e) => setNewLeadForm({ ...newLeadForm, priority: e.target.value })}
-                    className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-xs font-bold text-slate-900"
-                  >
-                    <option value="HOT">🔥 HOT</option>
-                    <option value="WARM">🟡 WARM</option>
-                    <option value="COLD">🔵 COLD</option>
-                  </select>
-                </div>
+              <div>
+                <label className="text-xs font-bold text-slate-700 block mb-1">Mobile Number *</label>
+                <input
+                  type="text"
+                  required
+                  placeholder="e.g. 9876543210"
+                  value={newLeadForm.number}
+                  onChange={(e) => setNewLeadForm({ ...newLeadForm, number: e.target.value })}
+                  className={`w-full bg-slate-50 border rounded-xl px-3 py-2 text-sm font-mono font-bold focus:outline-none ${
+                    liveDuplicateLead
+                      ? "border-rose-500 text-rose-600 bg-rose-50"
+                      : "border-slate-300 text-emerald-700 focus:border-indigo-500 focus:bg-white"
+                  }`}
+                />
               </div>
 
               {/* + ADD ALTERNATE NUMBER BUTTON */}
@@ -5520,27 +5536,15 @@ export default function KhushaliCallerCRM() {
                 </div>
               )}
 
-              <div className="grid grid-cols-2 gap-2">
-                <div>
-                  <label className="text-xs font-bold text-slate-700 block mb-1">Complete Address</label>
-                  <input
-                    type="text"
-                    placeholder="e.g. Sikar, Rajasthan"
-                    value={newLeadForm.city}
-                    onChange={(e) => setNewLeadForm({ ...newLeadForm, city: e.target.value })}
-                    className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-xs text-slate-900 focus:outline-none focus:border-indigo-500 focus:bg-white"
-                  />
-                </div>
-                <div>
-                  <label className="text-xs font-bold text-slate-700 block mb-1">Budget (₹)</label>
-                  <input
-                    type="text"
-                    placeholder="e.g. 15000"
-                    value={newLeadForm.budget}
-                    onChange={(e) => setNewLeadForm({ ...newLeadForm, budget: e.target.value })}
-                    className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-xs text-slate-900 focus:outline-none focus:border-indigo-500 focus:bg-white"
-                  />
-                </div>
+              <div>
+                <label className="text-xs font-bold text-slate-700 block mb-1">Complete Address</label>
+                <input
+                  type="text"
+                  placeholder="e.g. Shop 12, Main Market, Sikar, Rajasthan"
+                  value={newLeadForm.city}
+                  onChange={(e) => setNewLeadForm({ ...newLeadForm, city: e.target.value })}
+                  className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-xs text-slate-900 focus:outline-none focus:border-indigo-500 focus:bg-white"
+                />
               </div>
 
               <div>
@@ -5562,17 +5566,6 @@ export default function KhushaliCallerCRM() {
                     className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-xs text-slate-900 font-mono focus:outline-none focus:border-indigo-500 focus:bg-white"
                   />
                 </div>
-              </div>
-
-              <div>
-                <label className="text-xs font-bold text-slate-700 block mb-1">Required Chemicals / Products</label>
-                <input
-                  type="text"
-                  placeholder="e.g. White Phenyl, Toilet Cleaner, Handwash"
-                  value={newLeadForm.chemicals}
-                  onChange={(e) => setNewLeadForm({ ...newLeadForm, chemicals: e.target.value })}
-                  className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-xs text-slate-900 focus:outline-none focus:border-indigo-500 focus:bg-white"
-                />
               </div>
 
               <div>
@@ -5682,25 +5675,14 @@ export default function KhushaliCallerCRM() {
                 </div>
               )}
 
-              <div className="grid grid-cols-2 gap-2">
-                <div>
-                  <label className="text-xs font-bold text-slate-700 block mb-1">Complete Address</label>
-                  <input
-                    type="text"
-                    value={editLeadForm.city}
-                    onChange={(e) => setEditLeadForm({ ...editLeadForm, city: e.target.value })}
-                    className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-xs text-slate-900 focus:outline-none focus:border-amber-500 focus:bg-white"
-                  />
-                </div>
-                <div>
-                  <label className="text-xs font-bold text-slate-700 block mb-1">Budget (₹)</label>
-                  <input
-                    type="text"
-                    value={editLeadForm.budget}
-                    onChange={(e) => setEditLeadForm({ ...editLeadForm, budget: e.target.value })}
-                    className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-xs text-slate-900 focus:outline-none focus:border-amber-500 focus:bg-white"
-                  />
-                </div>
+              <div>
+                <label className="text-xs font-bold text-slate-700 block mb-1">Complete Address</label>
+                <input
+                  type="text"
+                  value={editLeadForm.city}
+                  onChange={(e) => setEditLeadForm({ ...editLeadForm, city: e.target.value })}
+                  className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-xs text-slate-900 focus:outline-none focus:border-amber-500 focus:bg-white"
+                />
               </div>
 
               <div>
@@ -5721,16 +5703,6 @@ export default function KhushaliCallerCRM() {
                     className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-xs text-slate-900 font-mono"
                   />
                 </div>
-              </div>
-
-              <div>
-                <label className="text-xs font-bold text-slate-700 block mb-1">Required Chemicals</label>
-                <input
-                  type="text"
-                  value={editLeadForm.chemicals}
-                  onChange={(e) => setEditLeadForm({ ...editLeadForm, chemicals: e.target.value })}
-                  className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-xs text-slate-900 focus:outline-none focus:border-amber-500 focus:bg-white"
-                />
               </div>
 
               <button
