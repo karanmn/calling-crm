@@ -746,22 +746,42 @@ export default function KhushaliCallerCRM() {
   };
 
   // 🔥 FETCH LIVE STOCK FROM FIREBASE (Supports Firestore REST API & Realtime Database)
-  const fetchLiveStockFromFirebase = async () => {
+    const fetchLiveStockFromFirebase = async () => {
     setStockLoading(true);
     setStockError("");
     try {
       const keyParam = STOCK_FIREBASE_CONFIG.apiKey
         ? `key=${encodeURIComponent(STOCK_FIREBASE_CONFIG.apiKey)}&`
         : "";
-      const stockMap = {};
-      let pageToken = "";
-      let totalTx = 0;
+      const baseDocUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(STOCK_FIREBASE_CONFIG.projectId)}/databases/(default)/documents`;
 
-      // Read ALL pages of `transactions` (STRICTLY READ-ONLY GET)
-      for (let page = 0; page < 15; page++) {
+      const LEGACY_SKU_MIGRATION = {
+        "KHU-007": { targetProductId: "KHU-006", targetVariantId: "ROSE" },
+        "KHU-009": { targetProductId: "KHU-008", targetVariantId: "DETTOL" },
+        "KHU-015": { targetProductId: "KHU-014", targetVariantId: "LAVENDER" }
+      };
+
+      const CANONICAL_META = {
+        "KHU-001": { name: "White Phenyl Raw Material", minAlert: 50, category: "Disinfectant", defaultVar: "STD" },
+        "KHU-002": { name: "Colour Phenyl Raw Material", minAlert: 40, category: "Disinfectant", defaultVar: "ROSE" },
+        "KHU-003": { name: "Black Phenyl Raw Material", minAlert: 35, category: "Disinfectant", defaultVar: "STD" },
+        "KHU-004": { name: "Toilet Cleaner Raw Material", minAlert: 30, category: "Acidic & Bathroom", defaultVar: "STD" },
+        "KHU-005": { name: "Bathroom Cleaner Raw Material (R1)", minAlert: 25, category: "Acidic & Bathroom", defaultVar: "STD" },
+        "KHU-006": { name: "Floor Cleaner Raw Material", minAlert: 40, category: "Surface Cleaners", defaultVar: "LEMON" },
+        "KHU-008": { name: "Hand Wash Raw Material", minAlert: 30, category: "Personal Care", defaultVar: "ROSE" },
+        "KHU-010": { name: "Dishwash Raw Material", minAlert: 35, category: "Kitchen Care", defaultVar: "LEMON" },
+        "KHU-011": { name: "Fabric Wash Raw Material", minAlert: 25, category: "Laundry Care", defaultVar: "STD" },
+        "KHU-012": { name: "Glass Cleaner Raw Material", minAlert: 20, category: "Surface Cleaners", defaultVar: "STD" },
+        "KHU-013": { name: "Car Wash Raw Material", minAlert: 25, category: "Auto Care", defaultVar: "STD" },
+        "KHU-014": { name: "Room Freshener Raw Material", minAlert: 10, category: "Fragrance & Air", defaultVar: "LAVENDER" }
+      };
+
+      // 1. Read ALL pages of `transactions` (READ-ONLY GET)
+      const allTx = [];
+      let pageToken = "";
+      for (let page = 0; page < 20; page++) {
         const tokenParam = pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : "";
-        const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(STOCK_FIREBASE_CONFIG.projectId)}/databases/(default)/documents/transactions?${keyParam}pageSize=300${tokenParam}`;
-        const res = await fetch(url, { method: "GET" });
+        const res = await fetch(`${baseDocUrl}/transactions?${keyParam}pageSize=300${tokenParam}`, { method: "GET" });
         if (!res.ok) {
           throw new Error(
             res.status === 403
@@ -771,65 +791,79 @@ export default function KhushaliCallerCRM() {
         }
         const data = await res.json();
         const docs = Array.isArray(data.documents) ? data.documents : [];
-        totalTx += docs.length;
-
         docs.forEach((doc) => {
           const tx = {};
           Object.entries(doc.fields || {}).forEach(([fk, fv]) => {
             tx[fk] = parseFirestoreValue(fv);
           });
-          const pName = String(tx.productName || tx.name || tx.productId || "").trim();
-          const qty = Number(tx.qty ?? tx.quantity ?? 0);
-          if (!pName || isNaN(qty) || qty === 0) return;
-
-          const txType = String(tx.type || tx.txType || tx.transactionType || "").toUpperCase();
-          const refNo = String(tx.refNumber || "").toUpperCase();
-          const party = String(tx.party || "").toLowerCase();
-
-          let isInward = false;
-          if (txType) {
-            if (/IN|ADD|CREDIT|PURCHASE|GRN|PROD|RETURN/.test(txType)) isInward = true;
-            else if (/OUT|DISPATCH|SALE|DEBIT|DILUT|ISSUE|USE/.test(txType)) isInward = false;
-            else isInward = refNo.startsWith("GRN") || party.includes("factory");
-          } else {
-            isInward = refNo.startsWith("GRN") || party.includes("factory");
-          }
-
-                    const key = String(tx.productId || pName).trim().toUpperCase();
-          const ts = Number(tx.timestamp || 0);
-          if (!stockMap[key]) {
-            stockMap[key] = {
-              id: key,
-              name: pName,
-              qty: 0,
-              unit: String(tx.unit || "kg").replace("unit/kg", "kg"),
-              minAlert: 20,
-              category: "Raw Material",
-              updatedAt: String(tx.date || ""),
-              _latestTs: ts
-            };
-          } else if (ts >= (stockMap[key]._latestTs || 0) && pName) {
-            stockMap[key].name = pName;
-            stockMap[key].updatedAt = String(tx.date || "");
-            stockMap[key]._latestTs = ts;
-          }
-          stockMap[key].qty += isInward ? qty : -qty;
+          allTx.push(tx);
         });
-
         if (!data.nextPageToken || docs.length === 0) break;
         pageToken = data.nextPageToken;
       }
 
-      const parsed = Object.values(stockMap)
-        .map((it) => ({ ...it, qty: Math.round(it.qty * 100) / 100 }))
-        .sort((a, b) => a.name.localeCompare(b.name));
+      // 2. Exact same chronological sort & reset logic as khushali-app
+      allTx.sort((a, b) => (Number(a.timestamp) || 0) - (Number(b.timestamp) || 0));
+
+      const stockLedgerMap = {};
+      const skuNameMap = {};
+      allTx.forEach((tx) => {
+        if (tx.type === "PRODUCT_RESET") {
+          Object.keys(stockLedgerMap).forEach((pid) => { stockLedgerMap[pid] = {}; });
+          return;
+        }
+        if (!tx.productId || tx.qty === undefined) return;
+
+        let pid = String(tx.productId).trim();
+        let vid = tx.variantId ? String(tx.variantId).trim() : "";
+
+        if (LEGACY_SKU_MIGRATION[pid]) {
+          vid = vid || LEGACY_SKU_MIGRATION[pid].targetVariantId;
+          pid = LEGACY_SKU_MIGRATION[pid].targetProductId;
+        }
+
+        if (!stockLedgerMap[pid]) stockLedgerMap[pid] = {};
+        const defaultVar = CANONICAL_META[pid]?.defaultVar || "STD";
+        const finalVid = vid || defaultVar;
+        if (!stockLedgerMap[pid][finalVid]) stockLedgerMap[pid][finalVid] = 0;
+
+        const qty = Number(tx.qty) || 0;
+        if (tx.type === "INWARD") {
+          stockLedgerMap[pid][finalVid] += qty;
+        } else if (tx.type === "DISPATCH" || tx.type === "PRODUCTION_DILUTION") {
+          stockLedgerMap[pid][finalVid] -= qty;
+        }
+
+        if (tx.productName && !CANONICAL_META[pid]) {
+          skuNameMap[pid] = String(tx.productName).trim();
+        }
+      });
+
+      // 3. Clamp each flavour to >= 0, then sum to SKU total (exact match to khushali-app!)
+      const parsed = Object.keys(stockLedgerMap).map((pid) => {
+        const varMap = stockLedgerMap[pid];
+        const totalStockKg = Object.values(varMap).reduce(
+          (sum, vQty) => sum + Math.max(0, Number(vQty.toFixed(2))),
+          0
+        );
+        const meta = CANONICAL_META[pid];
+        return {
+          id: pid,
+          name: meta?.name || skuNameMap[pid] || pid,
+          qty: Number(totalStockKg.toFixed(2)),
+          unit: "kg",
+          minAlert: meta?.minAlert ?? 20,
+          category: meta?.category || "Raw Material",
+          updatedAt: ""
+        };
+      }).sort((a, b) => a.name.localeCompare(b.name));
 
       if (parsed.length > 0) {
         setStockItems(parsed);
-        setStockSourceInfo(`Firestore /transactions (${totalTx} entries → ${parsed.length} SKUs)`);
+        setStockSourceInfo(`Firestore /transactions (${allTx.length} entries → ${parsed.length} SKUs)`);
         try { localStorage.setItem("khushali_live_stock_cache", JSON.stringify(parsed)); } catch (e) {}
       } else {
-        setStockError(`"transactions" me ${totalTx} docs mile, par stock calculate nahi ho paya.`);
+        setStockError(`"transactions" me ${allTx.length} docs mile, par stock calculate nahi ho paya.`);
       }
     } catch (err) {
       const cachedStock = JSON.parse(localStorage.getItem("khushali_live_stock_cache") || "[]");
@@ -842,6 +876,7 @@ export default function KhushaliCallerCRM() {
       setStockLoading(false);
     }
   };
+
   // 🔥 FETCH CUSTOMERS FROM SALES CRM FIREBASE (`khushali-sales` — STRICTLY READ-ONLY GET for Autofill)
   const fetchSalesCrmCustomers = async () => {
     try {
