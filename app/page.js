@@ -71,6 +71,7 @@ const CUSTOMER_FIREBASE_CONFIG = {
 const CUSTOMER_DB_URL = process.env.NEXT_PUBLIC_CUSTOMER_FIREBASE_DB_URL || "";
 const CUSTOMER_COLLECTIONS = [
   process.env.NEXT_PUBLIC_CUSTOMER_COLLECTION,
+  "sales_orders",
   "customers",
   "clients",
   "parties",
@@ -93,13 +94,12 @@ const FIREBASE_PROJECT_ID = STOCK_FIREBASE_CONFIG.projectId;
 const FIREBASE_DB_URL = process.env.NEXT_PUBLIC_STOCK_FIREBASE_DB_URL || process.env.NEXT_PUBLIC_FIREBASE_DB_URL || "";
 const FIREBASE_STOCK_COLLECTIONS = [
   process.env.NEXT_PUBLIC_STOCK_COLLECTION || process.env.NEXT_PUBLIC_FIREBASE_STOCK_COLLECTION,
-  "stock",
-  "inventory",
   "products",
-  "raw_materials",
-  "items",
-  "materials",
-  "godown_stock"
+  "artifacts/khushali-chemicals-v1/public/data/products",
+  "artifacts/khushali-chemicals-v1/public/data/inventory",
+  "artifacts/khushali-chemicals-v1/public/data/stock",
+  "stock",
+  "inventory"
 ].filter(Boolean);
 
 // 📚 OFFICIAL KHUSHALI CHEMICALS CATALOG & FORMULATION DATA (12 Unified SKUs + Flavours)
@@ -786,8 +786,8 @@ export default function KhushaliCallerCRM() {
       for (const colName of FIREBASE_STOCK_COLLECTIONS) {
         try {
           const keyParam = STOCK_FIREBASE_CONFIG.apiKey ? `key=${encodeURIComponent(STOCK_FIREBASE_CONFIG.apiKey)}&` : "";
-          const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(STOCK_FIREBASE_CONFIG.projectId)}/databases/(default)/documents/${encodeURIComponent(colName)}?${keyParam}pageSize=200`;
-          const res = await fetch(url, { method: "GET" });
+         const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(STOCK_FIREBASE_CONFIG.projectId)}/databases/(default)/documents/${colName}?${keyParam}pageSize=200`;
+         const res = await fetch(url, { method: "GET" });
           if (!res.ok) {
             if (res.status === 403) lastErr = `HTTP 403: "${colName}" par Firestore read permission denied hai (Firebase Rules me read allow karein).`;
             else if (res.status === 404) lastErr = `HTTP 404: "${colName}" collection nahi mili (NEXT_PUBLIC_STOCK_COLLECTION check karein).`;
