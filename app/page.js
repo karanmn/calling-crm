@@ -94,7 +94,6 @@ const FIREBASE_PROJECT_ID = STOCK_FIREBASE_CONFIG.projectId;
 const FIREBASE_DB_URL = process.env.NEXT_PUBLIC_STOCK_FIREBASE_DB_URL || process.env.NEXT_PUBLIC_FIREBASE_DB_URL || "";
 const FIREBASE_STOCK_COLLECTIONS = [
   process.env.NEXT_PUBLIC_STOCK_COLLECTION || process.env.NEXT_PUBLIC_FIREBASE_STOCK_COLLECTION,
-  "products",
   "artifacts/khushali-chemicals-v1/public/data/products",
   "artifacts/khushali-chemicals-v1/public/data/inventory",
   "artifacts/khushali-chemicals-v1/public/data/stock",
